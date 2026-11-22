@@ -2,7 +2,7 @@
 ТРЕФИ — Telegram-бот: следит за каналами и воздушными тревогами.
 
 ======================================================================
-ВЕРСИЯ 5.13 (20261119)
+ВЕРСИЯ 5.14 (20261122)
 ======================================================================
 Номер версии хранится в двух местах: в этой строке и в константе VERSION в
 разделе 3 (её видно в логе при запуске и в /help). Меняйте их вместе.
@@ -10,14 +10,10 @@
     * цифры после точки: +1 при каждой правке кода;
     * цифра до точки: только при существенных изменениях;
     * в скобках: дата правки в формате ГГГГММДД.
-В этой версии: при остановке бота в журнал Render пишется причина.
-    * «Получен сигнал остановки (SIGTERM)…»: остановку или перезапуск сделал
-      Render (или вы), бот выключен снаружи;
-    * «Telethon отключился, программа завершается»: клиент Telegram
-      отключился, и программа закончилась сама;
-    * «Telethon err: …»: ошибка Telethon (эта строка была и раньше);
-    * если перед новым запуском нет ни одной такой строки, процесс убили
-      жёстко (например, из-за нехватки памяти или сбоя сервера).
+В этой версии: тихий режим получил переключатель выходных
+(/silent weekend on|off): в выходные тихо круглосуточно, границы выходных те же,
+что у /2 weekend. Убраны сообщения в общий чат о том, что режим включился или
+выключился сам.
 
 ======================================================================
 ЧТО ДЕЛАЕТ БОТ
@@ -52,9 +48,15 @@
    показывается список проблем, например «БД, Telegram».
 4. КОМАНДЫ. Вы пишете боту в ЛИЧНОМ чате с ним, бот отвечает туда же.
    Команды принимаются только с вашего аккаунта.
-5. РЕЖИМЫ ПО ВРЕМЕНИ. Тихий режим по расписанию (/silent 23-6) и второй район
-   по выходным (/2 weekend) включаются и выключаются сами. В общий чат
-   приходит короткое сообщение без звука (schedule_notice_loop).
+5. РЕЖИМЫ ПО ВРЕМЕНИ. Тихий режим по расписанию (/silent 23-6, /silent weekend
+   on) и второй район по выходным (/2 weekend) включаются и выключаются сами,
+   без сообщений в чат.
+6. ЖУРНАЛ ОСТАНОВКИ. При остановке бота в журнал Render пишется причина:
+   «Получен сигнал остановки (SIGTERM)…» (остановку или перезапуск сделал
+   Render или вы), «Telethon отключился, программа завершается» (клиент
+   Telegram отключился, программа закончилась сама) или «Telethon err: …»
+   (ошибка Telethon). Если перед новым запуском нет ни одной такой строки,
+   процесс убили жёстко (например, из-за нехватки памяти).
 
 ======================================================================
 ГДЕ ЧТО ХРАНИТСЯ
@@ -86,6 +88,7 @@ SQL для создания таблиц (выполняется один раз
     alerts = on | off                    — мониторинг тревог
     silent = on | off                    — ручной тихий режим (когда нет расписания)
     silent_window = off | 23:00-06:00    — расписание тихого режима (киевское время)
+    silent_weekend = on | off            — в выходные тихо круглосуточно
     silent_override = none | on|2026-11-18T06:00
                                          — ручное on/off при расписании, действует
                                            до указанного времени (служебная строка)
@@ -102,7 +105,8 @@ SQL для создания таблиц (выполняется один раз
     /alerts on|off      включить/выключить мониторинг тревог
     /silent on|off      тихий режим (при расписании: до ближайшей границы расписания)
     /silent 23-6        тихий режим только в эти часы (расписание)
-    /silent 0           отключить расписание тихого режима
+    /silent weekend on|off   в выходные тихо круглосуточно (как в /2 weekend)
+    /silent 0           отключить расписание тихого режима (окно и выходные)
     /2 on|off|weekend   второй район (из REGIONS): всегда / выключен / выключен
                         на выходных (пт 18:00 - пн 07:00, киевское время)
     /now                статус тревог прямо сейчас (внеочередной запрос)
@@ -174,7 +178,7 @@ def run_flask():
 # 3. ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ И КОНСТАНТЫ
 # ============================================================
 # Версия бота (правила изменения номера: см. «ВЕРСИЯ» в начале файла).
-VERSION = "5.13 (20261119)"
+VERSION = "5.14 (20261122)"
 
 # Переменные окружения задаются на Render (Environment). В коде их менять
 # не нужно.
@@ -286,6 +290,9 @@ WATCHED_DISTRICTS = _build_districts(REGIONS)
 #           с пометкой 🔕. Красные тревоги всегда со звуком.
 #   silent_window: off | «23:00-06:00» — расписание тихого режима
 #           (/silent 23-6; /silent 0 отключает расписание).
+#   silent_weekend: on | off — в выходные тихо круглосуточно (/silent weekend
+#           on|off). Границы выходных: WEEKEND_START и WEEKEND_END. Работает
+#           вместе с расписанием: тихо, если сейчас окно ИЛИ выходные.
 #   silent_override: none | «on|2026-11-18T06:00» — ручное включение или
 #           выключение (/silent on|off) при заданном расписании: действует
 #           до ближайшей границы расписания (указана киевским временем),
@@ -297,6 +304,7 @@ DEFAULT_SETTINGS = {
     "alerts": "on",
     "silent": "off",
     "silent_window": "off",
+    "silent_weekend": "off",
     "silent_override": "none",
     "second": "on",
 }
@@ -626,33 +634,19 @@ def active_silent_override(now=None):
     return None
 
 
-def next_silent_boundary(window, now=None):
-    """Ближайшая граница окна (его начало или конец) строго после now.
-    Возвращает datetime без часового пояса (киевское время)."""
-    now = (now or kyiv_now()).replace(tzinfo=None)
-    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    candidates = [midnight + timedelta(days=d, minutes=m) for d in (0, 1) for m in window]
-    return min(c for c in candidates if c > now)
+def scheduled_silent(now):
+    """Тихо ли сейчас ПО РАСПИСАНИЮ (без учёта ручного переключения).
 
-
-def silent_mode(now=None):
-    """True, если СЕЙЧАС сообщения должны приходить без звука.
-
-    Порядок: 1) расписания нет: ручная настройка silent (on / off);
-    2) расписание есть и действует ручное переключение (/silent on|off):
-    оно, до ближайшей границы расписания; 3) иначе: по расписанию.
-    Параметр now нужен только для тестов (по умолчанию берётся текущее время)."""
+    Возвращает None, если расписания нет (ни окна /silent 23-6, ни выходных).
+    Иначе True, если сейчас окно ИЛИ выходные (/silent weekend on)."""
     window = parse_silent_window(silent_window_value())
+    weekend = setting("silent_weekend") == "on"
+    if window is None and not weekend:
+        return None
+    if weekend and in_weekend(now):
+        return True
     if window is None:
-        # Расписания нет (или оно непонятно: например, поправили в таблице
-        # вручную). Безопаснее, чтобы всё, кроме явного on, шло со звуком.
-        return setting("silent") == "on"
-
-    now = now or kyiv_now()
-    override = active_silent_override(now)
-    if override:
-        return override[0] == "on"
-
+        return False
     start, end = window
     minutes = now.hour * 60 + now.minute
     if start < end:
@@ -660,12 +654,63 @@ def silent_mode(now=None):
     return minutes >= start or minutes < end    # окно через полночь, например 23-6
 
 
+def next_silent_boundary(now=None):
+    """Ближайший момент, когда расписание ПЕРЕКЛЮЧИТ тихий режим (начало или
+    конец окна, начало или конец выходных, но только если состояние при этом
+    правда меняется). Возвращает datetime без часового пояса (киевское время).
+    До этого момента действует ручное /silent on|off."""
+    now = (now or kyiv_now()).replace(tzinfo=None)
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    # Все границы на ближайшие дни: окно по дням, выходные по неделям.
+    candidates = []
+    window = parse_silent_window(silent_window_value())
+    if window:
+        for day in range(8):
+            for minute in window:
+                candidates.append(midnight + timedelta(days=day, minutes=minute))
+    if setting("silent_weekend") == "on":
+        monday = midnight - timedelta(days=now.weekday())
+        for week in (0, 1):
+            for weekday, hour in (WEEKEND_START, WEEKEND_END):
+                candidates.append(monday + timedelta(weeks=week, days=weekday, hours=hour))
+
+    later = sorted(c for c in candidates if c > now)
+    current = scheduled_silent(now)
+    for c in later:
+        if scheduled_silent(c) != current:
+            return c            # первая граница, на которой состояние меняется
+    return later[0] if later else now + timedelta(days=1)
+
+
+def silent_mode(now=None):
+    """True, если СЕЙЧАС сообщения должны приходить без звука.
+
+    Порядок: 1) расписания нет: ручная настройка silent (on / off);
+    2) расписание есть и действует ручное переключение (/silent on|off):
+    оно, до ближайшей границы расписания; 3) иначе: по расписанию
+    (окно /silent 23-6 или выходные /silent weekend on).
+    Параметр now нужен только для тестов (по умолчанию берётся текущее время)."""
+    now = now or kyiv_now()
+    scheduled = scheduled_silent(now)
+    if scheduled is None:
+        # Расписания нет (или оно непонятно: например, поправили в таблице
+        # вручную). Безопаснее, чтобы всё, кроме явного on, шло со звуком.
+        return setting("silent") == "on"
+
+    override = active_silent_override(now)
+    if override:
+        return override[0] == "on"
+    return scheduled
+
+
 def silent_description():
     """Текст о тихом режиме для /list и /silent, например:
-    'off', 'on' или '23:00-06:00 (сейчас тихо, вручную до 06:00)'."""
+    'off', 'on' или '17:00-08:00 + выходные (пт 18:00 - пн 07:00) (сейчас тихо, вручную до 08:00)'."""
     raw_window = silent_window_value()
     window = parse_silent_window(raw_window)
-    if window is None:
+    weekend = setting("silent_weekend") == "on"
+    if window is None and not weekend:
         manual = setting("silent")
         text = manual if manual in ("on", "off") else f"{manual} (непонятное значение, считается off)"
         if raw_window not in ("off", manual):
@@ -673,8 +718,13 @@ def silent_description():
         return text
 
     now = kyiv_now()
+    parts = []
+    if window:
+        parts.append(format_window(window))
+    if weekend:
+        parts.append(f"выходные ({weekend_text()})")
     state = "тихо" if silent_mode(now) else "со звуком"
-    text = f"{format_window(window)} (сейчас {state}"
+    text = f"{' + '.join(parts)} (сейчас {state}"
     override = active_silent_override(now)
     if override:
         until = override[1]
@@ -1280,42 +1330,6 @@ async def heartbeat_loop():
         await asyncio.sleep(300)
 
 
-async def schedule_notice_loop():
-    """Раз в 30 секунд проверяет режимы, зависящие от времени (тихий режим по
-    расписанию и /2 weekend), и пишет в общий чат короткое сообщение, когда
-    режим включился или выключился САМ.
-
-    Сообщение отправляется только если настройка не менялась, а состояние
-    изменилось: значит, сработало время. Если режим поменяла команда
-    (/silent, /2, /reload), сообщения в чат нет: ответ приходит в личный чат.
-    Сообщения идут без звука. Расчёт локальный, запросов в сеть нет."""
-    # (имя режима, функция «настройки режима» — если они поменялись, значит
-    #  поменяла команда, функция «режим сейчас включён?», текст при включении,
-    #  текст при выключении, нужно ли сейчас вообще сообщать)
-    modes = [
-        ("silent",
-         lambda: (setting("silent"), setting("silent_window"), setting("silent_override")),
-         silent_mode, "Режим silent включен.", "Режим silent выключен.",
-         lambda: True),
-        # Если мониторинг тревог выключен (/alerts off), про район не сообщаем.
-        ("second", lambda: setting("second"),
-         second_active, "Район 2 включен.", "Район 2 выключен.",
-         monitoring_enabled),
-    ]
-
-    # Запоминаем стартовое состояние: при запуске бота сообщений не будет.
-    last = {name: (values(), state()) for name, values, state, _, _, _ in modes}
-
-    while True:
-        await asyncio.sleep(30)
-        for name, values, state, text_on, text_off, notice_ok in modes:
-            value, active = values(), state()
-            old_value, old_active = last[name]
-            last[name] = (value, active)
-            if value == old_value and active != old_active and notice_ok():
-                await notify(text_on if active else text_off, silent=True)
-
-
 async def db_keepalive_loop():
     """Раз в сутки делает лёгкий запрос к Supabase, чтобы бесплатный проект
     не «заснул» из-за недели без активности."""
@@ -1394,7 +1408,8 @@ HELP_TEXT = (
     "/silent on | off — тихий режим: отбои, жёлтые тревоги и слова с пометкой 🔕 приходят без звука\n"
     "(при заданном расписании действует до ближайшей границы расписания)\n"
     "/silent 23-6 — тихий режим только в эти часы (киевское время)\n"
-    "/silent 0 — отключить расписание\n\n"
+    "/silent weekend on | off — в выходные тихо круглосуточно (границы как у /2 weekend)\n"
+    "/silent 0 — отключить расписание (окно и выходные)\n\n"
     f"/2 on | off | weekend — второй район ({second_name()}): всегда / выключен / выключен на выходных ({weekend_text()})\n\n"
     "/now — статус тревог прямо сейчас (внеочередной запрос)\n\n"
     "/reload — перечитать данные из Supabase (после ручной правки таблиц)\n\n"
@@ -1533,42 +1548,65 @@ async def cmd_alerts(text):
 
 
 async def cmd_silent(text):
-    """/silent on | off | 23-6 | 0 — тихий режим.
+    """/silent on | off | 23-6 | weekend on | weekend off | 0 — тихий режим.
 
     on / off без расписания: постоянно.
     on / off при заданном расписании: до ближайшей границы расписания, потом
     снова расписание.
-    23-6: задать расписание.   0: отключить расписание (режим остаётся как сейчас)."""
+    23-6: задать расписание (окно).
+    weekend on|off: в выходные тихо круглосуточно (работает вместе с окном).
+    0: отключить расписание целиком (окно и выходные), режим остаётся как сейчас."""
     global BOT_SETTINGS
     val = text[7:].strip().lower()
-    window = None if val in ("on", "off", "0", "") else parse_silent_window(val)
+    weekend_cmd = val.startswith("weekend")
+    weekend_arg = val[7:].strip() if weekend_cmd else ""
+    window = None if weekend_cmd or val in ("on", "off", "0", "") else parse_silent_window(val)
 
     # Непонятный ввод (или команда без аргумента): показываем состояние и подсказку.
-    if val not in ("on", "off", "0") and window is None:
+    understood = (
+        (weekend_cmd and weekend_arg in ("on", "off"))
+        or val in ("on", "off", "0")
+        or window is not None
+    )
+    if not understood:
         await reply(
             f"Тихий режим: {silent_description()}\n"
-            "Используйте /silent on, /silent off, /silent 23-6 (по расписанию) "
-            "или /silent 0 (отключить расписание)"
+            "Используйте /silent on, /silent off, /silent 23-6 (по расписанию), "
+            "/silent weekend on|off (выходные) или /silent 0 (отключить расписание)"
         )
         return
 
     current_window = parse_silent_window(silent_window_value())
+    has_schedule = current_window is not None or setting("silent_weekend") == "on"
 
     # Что записать в БД (порядок важен: пишется сверху вниз).
-    if val == "0":
-        if current_window is None:
+    if weekend_cmd:
+        if weekend_arg == "on":
+            # Изменение расписания сбрасывает ручное переключение.
+            updates = {"silent_override": "none", "silent_weekend": "on"}
+        elif current_window is None:
+            # Расписания не останется: возвращаем обычный режим со звуком.
+            updates = {"silent": "off", "silent_weekend": "off"}
+        else:
+            updates = {"silent_override": "none", "silent_weekend": "off"}
+    elif val == "0":
+        if not has_schedule:
             await reply(f"Расписание тихого режима не задано.\nТихий режим: {silent_description()}")
             return
         # Расписание снимаем, текущий режим остаётся постоянным.
-        updates = {"silent": "on" if silent_mode() else "off", "silent_window": "off"}
+        updates = {
+            "silent": "on" if silent_mode() else "off",
+            "silent_window": "off",
+            "silent_weekend": "off",
+        }
     elif val in ("on", "off"):
-        if current_window is None:
+        if not has_schedule:
             updates = {"silent": val}
         else:
-            until = next_silent_boundary(current_window)
+            until = next_silent_boundary()
             updates = {"silent_override": f"{val}|{until.strftime('%Y-%m-%dT%H:%M')}"}
     else:
-        # Новое расписание сбрасывает ручное переключение.
+        # Новое окно сбрасывает ручное переключение.
         updates = {"silent_override": "none", "silent_window": format_window(window)}
 
     for key, value in updates.items():
@@ -1577,14 +1615,22 @@ async def cmd_silent(text):
             return
         BOT_SETTINGS = {**BOT_SETTINGS, key: value}
 
-    if val == "0":
-        state = "включён" if setting("silent") == "on" else "выключен"
+    state = "без звука" if silent_mode() else "со звуком"
+    if weekend_cmd:
+        if weekend_arg == "on":
+            await reply(
+                f"📅 Выходные: тихо круглосуточно ({weekend_text()}, киевское время).\n"
+                f"Сейчас приходит {state}."
+            )
+        else:
+            await reply(f"📅 Тихий режим в выходные выключен.\nСейчас приходит {state}.")
+    elif val == "0":
         await reply(
-            "⏹ Расписание тихого режима отключено.\n"
-            f"Тихий режим сейчас {state} и остаётся так до /silent on|off."
+            "⏹ Расписание тихого режима отключено (окно и выходные).\n"
+            f"Сейчас приходит {state} и остаётся так до /silent on|off."
         )
     elif val in ("on", "off"):
-        if current_window is None:
+        if not has_schedule:
             if val == "on":
                 await reply(
                     "🔕 Тихий режим включён.\n"
@@ -1594,13 +1640,12 @@ async def cmd_silent(text):
                 await reply("🔔 Тихий режим выключен. Всё приходит со звуком.")
         else:
             what = "включён" if val == "on" else "выключен"
+            until_text = until.strftime("%H:%M") if until.date() == kyiv_now().date() else until.strftime("%d.%m %H:%M")
             await reply(
                 f"{'🔕' if val == 'on' else '🔔'} Тихий режим {what} вручную "
-                f"до {until.strftime('%H:%M')}, дальше снова по расписанию "
-                f"{format_window(current_window)}."
+                f"до {until_text}, дальше снова по расписанию."
             )
     else:
-        state = "без звука" if silent_mode() else "со звуком"
         await reply(
             f"🕐 Тихий режим по расписанию: {format_window(window)} (киевское время).\n"
             f"Сейчас приходит {state}."
@@ -1804,7 +1849,6 @@ async def start_telethon():
         asyncio.create_task(heartbeat_loop())       # пульс и проверка здоровья
         asyncio.create_task(alerts_monitoring_loop())   # опрос тревог
         asyncio.create_task(db_keepalive_loop())    # суточный запрос к БД
-        asyncio.create_task(schedule_notice_loop()) # сообщения о режимах по времени
 
         # Остаёмся подключёнными, пока клиент не отключится.
         await client.run_until_disconnected()
