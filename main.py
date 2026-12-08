@@ -2,7 +2,7 @@
 ТРЕФИ — Telegram-бот: следит за каналами и воздушными тревогами.
 
 ======================================================================
-ВЕРСИЯ 5.14 (20261122)
+ВЕРСИЯ 5.15 (20261208)
 ======================================================================
 Номер версии хранится в двух местах: в этой строке и в константе VERSION в
 разделе 3 (её видно в логе при запуске и в /help). Меняйте их вместе.
@@ -10,10 +10,10 @@
     * цифры после точки: +1 при каждой правке кода;
     * цифра до точки: только при существенных изменениях;
     * в скобках: дата правки в формате ГГГГММДД.
-В этой версии: тихий режим получил переключатель выходных
-(/silent weekend on|off): в выходные тихо круглосуточно, границы выходных те же,
-что у /2 weekend. Убраны сообщения в общий чат о том, что режим включился или
-выключился сам.
+В этой версии: /silent read | noread. С read тихие сообщения (без звука) сразу
+помечаются прочитанными, и непрочитанное в чате значит «важное» (красные тревоги
+и сообщения со звуком). Если важное ещё не прочитано, тихие не помечаются
+(Telegram помечает прочитанным всё до последнего сообщения, и важное пропало бы).
 
 ======================================================================
 ЧТО ДЕЛАЕТ БОТ
@@ -48,10 +48,13 @@
    показывается список проблем, например «БД, Telegram».
 4. КОМАНДЫ. Вы пишете боту в ЛИЧНОМ чате с ним, бот отвечает туда же.
    Команды принимаются только с вашего аккаунта.
-5. РЕЖИМЫ ПО ВРЕМЕНИ. Тихий режим по расписанию (/silent 23-6, /silent weekend
+5. ТИХИЕ СООБЩЕНИЯ ПРОЧИТАННЫМИ. С /silent read бот через ваш аккаунт отмечает
+   прочитанными сообщения, отправленные без звука (кроме случая, когда в чате
+   есть непрочитанное важное). /silent noread выключает.
+6. РЕЖИМЫ ПО ВРЕМЕНИ. Тихий режим по расписанию (/silent 23-6, /silent weekend
    on) и второй район по выходным (/2 weekend) включаются и выключаются сами,
    без сообщений в чат.
-6. ЖУРНАЛ ОСТАНОВКИ. При остановке бота в журнал Render пишется причина:
+7. ЖУРНАЛ ОСТАНОВКИ. При остановке бота в журнал Render пишется причина:
    «Получен сигнал остановки (SIGTERM)…» (остановку или перезапуск сделал
    Render или вы), «Telethon отключился, программа завершается» (клиент
    Telegram отключился, программа закончилась сама) или «Telethon err: …»
@@ -89,6 +92,7 @@ SQL для создания таблиц (выполняется один раз
     silent = on | off                    — ручной тихий режим (когда нет расписания)
     silent_window = off | 23:00-06:00    — расписание тихого режима (киевское время)
     silent_weekend = on | off            — в выходные тихо круглосуточно
+    silent_read = on | off               — тихие сообщения сразу помечать прочитанными
     silent_override = none | on|2026-11-18T06:00
                                          — ручное on/off при расписании, действует
                                            до указанного времени (служебная строка)
@@ -106,6 +110,7 @@ SQL для создания таблиц (выполняется один раз
     /silent on|off      тихий режим (при расписании: до ближайшей границы расписания)
     /silent 23-6        тихий режим только в эти часы (расписание)
     /silent weekend on|off   в выходные тихо круглосуточно (как в /2 weekend)
+    /silent read|noread      тихие сообщения сразу помечать прочитанными (или нет)
     /silent 0           отключить расписание тихого режима (окно и выходные)
     /2 on|off|weekend   второй район (из REGIONS): всегда / выключен / выключен
                         на выходных (пт 18:00 - пн 07:00, киевское время)
@@ -147,6 +152,8 @@ from datetime import datetime, timezone, timedelta   # работа со вре�
 from flask import Flask                     # веб-сервер для Render
 from telethon import TelegramClient, events # клиент Telegram (ваш аккаунт)
 from telethon.sessions import StringSession # сохранённый вход без телефона
+from telethon.tl.functions.messages import GetPeerDialogsRequest   # сколько прочитано в чате
+from telethon.tl.types import InputDialogPeer
 import requests                             # запросы к Bot API Telegram
 from alerts_in_ua import AsyncClient as AlertsClient   # API воздушных тревог
 from supabase import create_client, Client  # база данных Supabase
@@ -178,7 +185,7 @@ def run_flask():
 # 3. ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ И КОНСТАНТЫ
 # ============================================================
 # Версия бота (правила изменения номера: см. «ВЕРСИЯ» в начале файла).
-VERSION = "5.14 (20261122)"
+VERSION = "5.15 (20261208)"
 
 # Переменные окружения задаются на Render (Environment). В коде их менять
 # не нужно.
@@ -293,6 +300,9 @@ WATCHED_DISTRICTS = _build_districts(REGIONS)
 #   silent_weekend: on | off — в выходные тихо круглосуточно (/silent weekend
 #           on|off). Границы выходных: WEEKEND_START и WEEKEND_END. Работает
 #           вместе с расписанием: тихо, если сейчас окно ИЛИ выходные.
+#   silent_read: on | off — тихие сообщения (без звука) сразу помечаются
+#           прочитанными (/silent read|noread), чтобы непрочитанное значило
+#           «важное». Если важное ещё не прочитано, тихие не помечаются.
 #   silent_override: none | «on|2026-11-18T06:00» — ручное включение или
 #           выключение (/silent on|off) при заданном расписании: действует
 #           до ближайшей границы расписания (указана киевским временем),
@@ -305,6 +315,7 @@ DEFAULT_SETTINGS = {
     "silent": "off",
     "silent_window": "off",
     "silent_weekend": "off",
+    "silent_read": "off",
     "silent_override": "none",
     "second": "on",
 }
@@ -833,6 +844,7 @@ def send_telegram_alert(text, silent=False, chat_id=None):
 
     silent  — True: без звука (флаг disable_notification).
     chat_id — куда слать; по умолчанию в общий чат MY_TELEGRAM_ID.
+    Возвращает номер отправленного сообщения (или None, если отправка не удалась).
     Ошибки только пишутся в лог: сбой отправки не должен останавливать бота.
     Из async-кода вызывайте notify(), а не эту функцию напрямую."""
     payload = {
@@ -845,16 +857,58 @@ def send_telegram_alert(text, silent=False, chat_id=None):
         res = bot_api("sendMessage", payload)
         if not res.get("ok"):
             print(f"Send fail: {res}", flush=True)
+            return None
+        return res["result"]["message_id"]
     except Exception as e:
         print(f"Send err: {e}", flush=True)
+        return None
+
+
+LAST_LOUD_ID = 0    # номер последнего сообщения со звуком («важного») в общем чате
+
+
+async def mark_read_if_safe(message_id):
+    """Отмечает прочитанными сообщения общего чата до message_id (через ваш аккаунт).
+
+    Telegram хранит только «прочитано до такого-то номера», поэтому нельзя
+    пометить одно тихое сообщение и оставить непрочитанным более раннее важное.
+    Поэтому, если в чате есть непрочитанное важное (со звуком), ничего не
+    трогаем. После перезапуска бот не помнит, какие сообщения были важными:
+    тогда ничего не помечаем, пока в чате есть любое непрочитанное.
+    Любая ошибка только пишется в лог."""
+    try:
+        try:
+            peer = await client.get_input_entity(MY_TELEGRAM_ID)
+        except ValueError:
+            await client.get_dialogs()      # заполнить кэш чатов и повторить
+            peer = await client.get_input_entity(MY_TELEGRAM_ID)
+
+        res = await client(GetPeerDialogsRequest(peers=[InputDialogPeer(peer)]))
+        dialog = res.dialogs[0]
+        if LAST_LOUD_ID:
+            if LAST_LOUD_ID > dialog.read_inbox_max_id:
+                return      # важное ещё не прочитано: тихие не помечаем
+        elif dialog.unread_count > 0:
+            return          # после перезапуска: что именно непрочитано, неизвестно
+        await client.send_read_acknowledge(peer, max_id=message_id)
+    except Exception as e:
+        print(f"mark_read err: {e}", flush=True)
 
 
 async def notify(text, silent=False, chat_id=None):
     """Асинхронная обёртка над send_telegram_alert.
 
     Отправка идёт в отдельном потоке: если у Telegram проблемы с сетью,
-    ожидание до 10 секунд не замораживает остальной бот."""
-    await asyncio.to_thread(send_telegram_alert, text, silent, chat_id)
+    ожидание до 10 секунд не замораживает остальной бот.
+    В общем чате запоминаем номер последнего сообщения со звуком, а тихие при
+    /silent read сразу помечаем прочитанными (см. mark_read_if_safe)."""
+    global LAST_LOUD_ID
+    message_id = await asyncio.to_thread(send_telegram_alert, text, silent, chat_id)
+    if message_id and chat_id is None:
+        if not silent:
+            LAST_LOUD_ID = message_id
+        elif setting("silent_read") == "on":
+            await mark_read_if_safe(message_id)
 
 
 # ============================================================
@@ -1409,6 +1463,7 @@ HELP_TEXT = (
     "(при заданном расписании действует до ближайшей границы расписания)\n"
     "/silent 23-6 — тихий режим только в эти часы (киевское время)\n"
     "/silent weekend on | off — в выходные тихо круглосуточно (границы как у /2 weekend)\n"
+    "/silent read | noread — тихие сообщения сразу помечать прочитанными (или нет)\n"
     "/silent 0 — отключить расписание (окно и выходные)\n\n"
     f"/2 on | off | weekend — второй район ({second_name()}): всегда / выключен / выключен на выходных ({weekend_text()})\n\n"
     "/now — статус тревог прямо сейчас (внеочередной запрос)\n\n"
@@ -1496,6 +1551,7 @@ async def cmd_list():
     header = (
         f"⚙️ Настройки:\nalerts = {setting('alerts')}\n"
         f"silent = {silent_description()}\n"
+        f"тихие прочитанными = {'да' if setting('silent_read') == 'on' else 'нет'}\n"
         f"2 ({second_name()}) = {second_description()}\n\n"
         f"🔑 Ключевые слова ({len(KEYWORDS)}):\n"
     )
@@ -1560,19 +1616,20 @@ async def cmd_silent(text):
     val = text[7:].strip().lower()
     weekend_cmd = val.startswith("weekend")
     weekend_arg = val[7:].strip() if weekend_cmd else ""
-    window = None if weekend_cmd or val in ("on", "off", "0", "") else parse_silent_window(val)
+    window = None if weekend_cmd or val in ("on", "off", "0", "read", "noread", "") else parse_silent_window(val)
 
     # Непонятный ввод (или команда без аргумента): показываем состояние и подсказку.
     understood = (
         (weekend_cmd and weekend_arg in ("on", "off"))
-        or val in ("on", "off", "0")
+        or val in ("on", "off", "0", "read", "noread")
         or window is not None
     )
     if not understood:
         await reply(
             f"Тихий режим: {silent_description()}\n"
             "Используйте /silent on, /silent off, /silent 23-6 (по расписанию), "
-            "/silent weekend on|off (выходные) или /silent 0 (отключить расписание)"
+            "/silent weekend on|off (выходные), /silent read|noread (тихие сразу прочитанными) "
+            "или /silent 0 (отключить расписание)"
         )
         return
 
@@ -1580,7 +1637,9 @@ async def cmd_silent(text):
     has_schedule = current_window is not None or setting("silent_weekend") == "on"
 
     # Что записать в БД (порядок важен: пишется сверху вниз).
-    if weekend_cmd:
+    if val in ("read", "noread"):
+        updates = {"silent_read": "on" if val == "read" else "off"}
+    elif weekend_cmd:
         if weekend_arg == "on":
             # Изменение расписания сбрасывает ручное переключение.
             updates = {"silent_override": "none", "silent_weekend": "on"}
@@ -1616,7 +1675,14 @@ async def cmd_silent(text):
         BOT_SETTINGS = {**BOT_SETTINGS, key: value}
 
     state = "без звука" if silent_mode() else "со звуком"
-    if weekend_cmd:
+    if val == "read":
+        await reply(
+            "👁 Тихие сообщения будут сразу помечаться прочитанными.\n"
+            "Непрочитанное в чате значит «важное» (со звуком)."
+        )
+    elif val == "noread":
+        await reply("👁 Тихие сообщения остаются непрочитанными, как обычные.")
+    elif weekend_cmd:
         if weekend_arg == "on":
             await reply(
                 f"📅 Выходные: тихо круглосуточно ({weekend_text()}, киевское время).\n"
