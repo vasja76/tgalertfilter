@@ -1194,7 +1194,7 @@ async def alerts_monitoring_loop():
         except Exception as e:
             print(f"Alerts API err: {e}", flush=True)
 
-        await asyncio.sleep(12)     # пауза между опросами (не более 5 запросов в минуту)
+        await asyncio.sleep(15)     # пауза между опросами (не более 5 запросов в минуту)
 
 
 # ============================================================
