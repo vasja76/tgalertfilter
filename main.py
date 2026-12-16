@@ -2,18 +2,11 @@
 ТРЕФИ — Telegram-бот: следит за каналами и воздушными тревогами.
 
 ======================================================================
-ВЕРСИЯ 5.15 (20261208)
+ВЕРСИЯ 5.16 (20261215)
 ======================================================================
-Номер версии хранится в двух местах: в этой строке и в константе VERSION в
-разделе 3 (её видно в логе при запуске и в /help). Меняйте их вместе.
-Как менять номер:
-    * цифры после точки: +1 при каждой правке кода;
-    * цифра до точки: только при существенных изменениях;
-    * в скобках: дата правки в формате ГГГГММДД.
-В этой версии: /silent read | noread. С read тихие сообщения (без звука) сразу
-помечаются прочитанными, и непрочитанное в чате значит «важное» (красные тревоги
-и сообщения со звуком). Если важное ещё не прочитано, тихие не помечаются
-(Telegram помечает прочитанным всё до последнего сообщения, и важное пропало бы).
+В этой версии: в пульсе показываются ответы 429 от alerts.in.ua («превышен лимит
+запросов»), например «🟢 🟢 14:03 429×3» (сколько за последний час). Опрос тревог
+раз в 15 секунд. Ключи (токен бота) больше не попадают в журнал при ошибках.
 
 ======================================================================
 ЧТО ДЕЛАЕТ БОТ
@@ -45,7 +38,10 @@
    канала).
 3. ПУЛЬС. В общем чате висит закреплённое сообщение: два значка
    (Киев, Фастовский р-н) и время. Если что-то сломалось, вместо него
-   показывается список проблем, например «БД, Telegram».
+   показывается список проблем, например «БД, Telegram». Если за последний
+   час alerts.in.ua отвечал 429 (слишком много запросов с вашего IP: на
+   Render исходящие IP общие для всех сервисов региона), после времени
+   показывается «429×число», например «🟢 🟢 14:03 429×3».
 4. КОМАНДЫ. Вы пишете боту в ЛИЧНОМ чате с ним, бот отвечает туда же.
    Команды принимаются только с вашего аккаунта.
 5. ТИХИЕ СООБЩЕНИЯ ПРОЧИТАННЫМИ. С /silent read бот через ваш аккаунт отмечает
@@ -185,7 +181,7 @@ def run_flask():
 # 3. ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ И КОНСТАНТЫ
 # ============================================================
 # Версия бота (правила изменения номера: см. «ВЕРСИЯ» в начале файла).
-VERSION = "5.15 (20261208)"
+VERSION = "5.16 (20261215)"
 
 # Переменные окружения задаются на Render (Environment). В коде их менять
 # не нужно.
@@ -518,6 +514,7 @@ BOT_SETTINGS = _initial_settings or dict(DEFAULT_SETTINGS)
 # --- Тревоги ---
 ALERTS_CLIENT = None            # клиент API тревог (создаётся в цикле тревог, им же пользуется /now)
 ALERTS_LAST_OK = time.time()    # когда API тревог отвечал в последний раз (для пульса)
+ALERTS_429_TIMES = deque()      # времена ответов 429 от alerts.in.ua за последний час (для пульса)
 API_REQUEST_TIMES = deque()     # времена запросов к API за последнюю минуту (для лимита)
 ALERTS_FIRST_POLL_DONE = None   # событие «первый опрос выполнен» (создаётся при запуске)
 
@@ -828,6 +825,23 @@ client = TelegramClient(
 )
 
 
+def safe_error(e):
+    """Текст ошибки для журнала без токена бота. Ошибки requests содержат адрес
+    запроса, а в нём токен: в журнал Render он попадать не должен."""
+    text = str(e)
+    if BOT_TOKEN:
+        text = text.replace(BOT_TOKEN, "<BOT_TOKEN>")
+    return text
+
+
+def recent_429_count():
+    """Сколько ответов 429 от alerts.in.ua было за последний час."""
+    border = time.time() - 3600
+    while ALERTS_429_TIMES and ALERTS_429_TIMES[0] < border:
+        ALERTS_429_TIMES.popleft()
+    return len(ALERTS_429_TIMES)
+
+
 def bot_api(method, payload):
     """Вызов Bot API Telegram (от имени бота).
 
@@ -860,7 +874,7 @@ def send_telegram_alert(text, silent=False, chat_id=None):
             return None
         return res["result"]["message_id"]
     except Exception as e:
-        print(f"Send err: {e}", flush=True)
+        print(f"Send err: {safe_error(e)}", flush=True)
         return None
 
 
@@ -1193,8 +1207,10 @@ async def alerts_monitoring_loop():
                 ALERTS_FIRST_POLL_DONE.set()
         except Exception as e:
             print(f"Alerts API err: {e}", flush=True)
+            if "429" in str(e):
+                ALERTS_429_TIMES.append(time.time())    # для пульса
 
-        await asyncio.sleep(15)     # пауза между опросами (не более 5 запросов в минуту)
+        await asyncio.sleep(15)     # пауза между опросами (4 запроса в минуту)
 
 
 # ============================================================
@@ -1202,6 +1218,7 @@ async def alerts_monitoring_loop():
 # ============================================================
 # Формат пульса:
 #   всё в порядке:   «🟢 🔴 14:03»  (значок Киева, значок района, время)
+#   были ответы 429: «🟢 🔴 14:03 429×3»  (сколько за последний час)
 #   мониторинг off:  «⚪ ⚪ 14:03»
 #   есть проблемы:   «БД, Telegram»  (только список, без значков и времени)
 # Сообщение создаётся один раз, закрепляется и дальше только редактируется.
@@ -1240,6 +1257,9 @@ def _update_heartbeat(problems=None):
                 for d in active_districts()
             )
         text = f"{emojis} {kyiv_now().strftime('%H:%M')}"
+        n429 = recent_429_count()
+        if n429 and monitoring_enabled():
+            text += f" 429×{n429}"      # alerts.in.ua отвечал «слишком много запросов»
 
     # --- 2. Если текст не изменился, ничего не отправляем ---
     # (Telegram ответил бы «message is not modified».)
@@ -1268,7 +1288,7 @@ def _update_heartbeat(problems=None):
                     "disable_notification": True,
                 })
         except Exception as e:
-            print(f"Pulse err: {e}", flush=True)
+            print(f"Pulse err: {safe_error(e)}", flush=True)
 
     # --- 3b. Сообщение есть: редактируем текст ---
     else:
@@ -1285,7 +1305,7 @@ def _update_heartbeat(problems=None):
                 # обновлении создадим новое.
                 HEARTBEAT_MESSAGE_ID = None
         except Exception as e:
-            print(f"Pulse err: {e}", flush=True)
+            print(f"Pulse err: {safe_error(e)}", flush=True)
 
 
 # ============================================================
@@ -1363,6 +1383,7 @@ async def heartbeat_loop():
             pass
 
     last_problems = None        # какой список проблем показан сейчас
+    last_429 = 0                # сколько 429 показано в пульсе сейчас
     checks_since_update = 0     # сколько проверок прошло с последнего обновления
 
     while True:
@@ -1373,11 +1394,14 @@ async def heartbeat_loop():
         problems = await check_health()
         LAST_HEALTH_PROBLEMS = problems     # запоминаем для цикла тревог и команд
 
-        # Обновляем при смене проблем или каждую вторую проверку (= 10 минут).
-        if problems != last_problems or checks_since_update >= 2:
+        # Обновляем при смене проблем или числа 429 либо каждую вторую
+        # проверку (= 10 минут).
+        n429 = recent_429_count()
+        if problems != last_problems or n429 != last_429 or checks_since_update >= 2:
             # Отправка идёт через requests: выносим из цикла событий.
             await asyncio.to_thread(update_heartbeat, problems)
             last_problems = problems
+            last_429 = n429
             checks_since_update = 0
 
         checks_since_update += 1
