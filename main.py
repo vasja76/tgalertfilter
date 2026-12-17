@@ -1210,7 +1210,7 @@ async def alerts_monitoring_loop():
             if "429" in str(e):
                 ALERTS_429_TIMES.append(time.time())    # для пульса
 
-        await asyncio.sleep(15)     # пауза между опросами (4 запроса в минуту)
+        await asyncio.sleep(17)     # пауза между опросами (4 запроса в минуту)
 
 
 # ============================================================
