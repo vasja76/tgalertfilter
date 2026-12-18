@@ -2,12 +2,12 @@
 ТРЕФИ — Telegram-бот: следит за каналами и воздушными тревогами.
 
 ======================================================================
-ВЕРСИЯ 5.17 (20261216)
+ВЕРСИЯ 5.18 (20261218)
 ======================================================================
-В этой версии: /restart (перезапуск через Render) и /restart clear (деплой с очисткой
-кэша сборки); /alerts 15 (пауза между запросами к alerts.in.ua в секундах);
-библиотека больше не шлёт по два запроса за опрос; при запуске в журнал пишется
-исходящий IP. Для /restart нужна переменная окружения RENDER_API_KEY.
+В этой версии: отчёт по запросам к alerts.in.ua (раз в час в журнал и по команде
+/report); все команды и ответы бота пишутся в журнал; неизвестная команда даёт
+ошибку; /alerts без параметра показывает состояние; /restart всегда с очисткой
+кэша сборки; в пульсе «429×N» считается за последние 10 минут.
 
 ======================================================================
 ЧТО ДЕЛАЕТ БОТ
@@ -23,7 +23,8 @@
    как закомментированное. Оно остаётся в таблице, пометки сохраняются.
    Отключить/включить: дописать/убрать «#» в панели Supabase и отправить
    боту /reload. В /list такие слова показываются отдельным блоком 💤.
-2. ТРЕВОГИ. Раз в 12 секунд спрашивает API воздушных тревог (alerts.in.ua)
+2. ТРЕВОГИ. Раз в N секунд (/alerts N, по умолчанию 15) спрашивает API
+   воздушных тревог (alerts.in.ua)
    и присылает сообщения о тревогах (с типом угрозы и временем) и об отбоях
    для Киева и Фастовского р-на. Сообщения написаны по-русски (так их читает
    Siri), например:
@@ -39,8 +40,8 @@
    канала).
 3. ПУЛЬС. В общем чате висит закреплённое сообщение: два значка
    (Киев, Фастовский р-н) и время. Если что-то сломалось, вместо него
-   показывается список проблем, например «БД, Telegram». Если за последний
-   час alerts.in.ua отвечал 429 (слишком много запросов с вашего IP: на
+   показывается список проблем, например «БД, Telegram». Если за последние
+   10 минут alerts.in.ua отвечал 429 (слишком много запросов с вашего IP: на
    Render исходящие IP общие для всех сервисов региона), после времени
    показывается «429×число», например «🟢 🟢 14:03 429×3».
 4. КОМАНДЫ. Вы пишете боту в ЛИЧНОМ чате с ним, бот отвечает туда же.
@@ -57,6 +58,13 @@
    Telegram отключился, программа закончилась сама) или «Telethon err: …»
    (ошибка Telethon). Если перед новым запуском нет ни одной такой строки,
    процесс убили жёстко (например, из-за нехватки памяти).
+8. ОТЧЁТ И ЖУРНАЛ КОМАНД. Бот считает каждый запрос к alerts.in.ua (успех, 429,
+   таймаут, другая ошибка, время ответа). Раз в час (в начале часа) отчёт за
+   последние 60 минут пишется в журнал Render, то же по команде /report:
+   сколько запросов ушло (и сколько ожидалось при текущей паузе), сколько
+   ответов каждого вида, время ответа, самая долгая пауза без успешного ответа,
+   время каждого 429 и исходящий IP. Каждая команда и первая строка ответа на
+   неё тоже пишутся в журнал.
 
 ======================================================================
 ГДЕ ЧТО ХРАНИТСЯ
@@ -103,10 +111,11 @@ SQL для создания таблиц (выполняется один раз
     /addstop слово      добавить исключение 🚫 (вырезается из поста перед поиском)
     /del слово          удалить слово или исключение
     /list               настройки и список слов
+    /alerts             состояние мониторинга и пауза между запросами
     /alerts on|off      включить/выключить мониторинг тревог
     /alerts 15          пауза между запросами к alerts.in.ua в секундах (10-120)
-    /restart            перезапустить бота (через Render API)
-    /restart clear      деплой с очисткой кэша сборки (Clear build cache & deploy)
+    /restart            деплой с очисткой кэша сборки (Clear build cache & deploy)
+    /report             отчёт по запросам к alerts.in.ua за последний час
     /silent on|off      тихий режим (при расписании: до ближайшей границы расписания)
     /silent 23-6        тихий режим только в эти часы (расписание)
     /silent weekend on|off   в выходные тихо круглосуточно (как в /2 weekend)
@@ -184,8 +193,8 @@ def run_flask():
 # ============================================================
 # 3. ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ И КОНСТАНТЫ
 # ============================================================
-# Версия бота (правила изменения номера: см. «ВЕРСИЯ» в начале файла).
-VERSION = "5.17 (20261216)"
+# Версия бота (то же число в шапке файла, в строке «ВЕРСИЯ»).
+VERSION = "5.18 (20261218)"
 
 # Переменные окружения задаются на Render (Environment). В коде их менять
 # не нужно.
@@ -523,7 +532,9 @@ BOT_SETTINGS = _initial_settings or dict(DEFAULT_SETTINGS)
 # --- Тревоги ---
 ALERTS_CLIENT = None            # клиент API тревог (создаётся в цикле тревог, им же пользуется /now)
 ALERTS_LAST_OK = time.time()    # когда API тревог отвечал в последний раз (для пульса)
-ALERTS_429_TIMES = deque()      # времена ответов 429 от alerts.in.ua за последний час (для пульса)
+ALERTS_EVENTS = deque()         # итоги запросов к alerts.in.ua за 2 часа: (время, вид, секунд, источник)
+                                # вид: "ok" | "429" | "timeout" | "err"; источник: "poll" (опрос) | "now" (/now)
+START_TIME = time.time()        # когда запущен бот (для отчёта)
 API_REQUEST_TIMES = deque()     # времена запросов к API за последнюю минуту (для лимита)
 ALERTS_FIRST_POLL_DONE = None   # событие «первый опрос выполнен» (создаётся при запуске)
 
@@ -852,12 +863,96 @@ def poll_interval():
         return 15
 
 
-def recent_429_count():
-    """Сколько ответов 429 от alerts.in.ua было за последний час."""
-    border = time.time() - 3600
-    while ALERTS_429_TIMES and ALERTS_429_TIMES[0] < border:
-        ALERTS_429_TIMES.popleft()
-    return len(ALERTS_429_TIMES)
+def note_request(kind, started, src="poll"):
+    """Записывает итог запроса к alerts.in.ua (для пульса, отчёта и /report).
+    kind: "ok" | "429" | "timeout" | "err"; started: время начала запроса;
+    src: "poll" (цикл опроса) или "now" (команда /now)."""
+    now = time.time()
+    ALERTS_EVENTS.append((now, kind, now - started, src))
+    border = now - 7200
+    while ALERTS_EVENTS and ALERTS_EVENTS[0][0] < border:
+        ALERTS_EVENTS.popleft()
+
+
+def error_kind(e):
+    """Вид ошибки запроса: "429", "timeout" или "err"."""
+    name = type(e).__name__
+    if name == "RateLimitError" or "429" in str(e):
+        return "429"
+    if isinstance(e, asyncio.TimeoutError) or "imeout" in name:
+        return "timeout"
+    return "err"
+
+
+def events_since(seconds):
+    """Записи о запросах за последние seconds секунд (копия списка)."""
+    border = time.time() - seconds
+    return [e for e in list(ALERTS_EVENTS) if e[0] >= border]
+
+
+def recent_429_count(seconds=600):
+    """Сколько ответов 429 от alerts.in.ua было за последние seconds секунд
+    (для пульса: 10 минут)."""
+    return sum(1 for e in events_since(seconds) if e[1] == "429")
+
+
+def get_outbound_ip():
+    """Исходящий IP сервиса (его видит alerts.in.ua) через api.ipify.org.
+    Синхронная: в async-коде вызывать через asyncio.to_thread."""
+    try:
+        return requests.get("https://api.ipify.org", timeout=5).text.strip()
+    except Exception:
+        return "не определён"
+
+
+def build_report(window, ip):
+    """Текст отчёта по запросам к alerts.in.ua за последние window секунд."""
+    now = time.time()
+    span = min(window, now - START_TIME)            # бот мог работать меньше окна
+    ev = events_since(window)
+    polls = [e for e in ev if e[3] == "poll"]
+    ok = [e for e in ev if e[1] == "ok"]
+    n429 = [e for e in ev if e[1] == "429"]
+    n_timeout = sum(1 for e in ev if e[1] == "timeout")
+    n_err = sum(1 for e in ev if e[1] == "err")
+
+    # Самая долгая пауза между успешными ответами: во столько раз тревога
+    # могла прийти с опозданием. Крайние записи окна тоже считаются.
+    ok_times = [e[0] for e in ok]
+    if ok_times:
+        edges = [now - span] + ok_times + [now]
+        max_gap = max(b - a for a, b in zip(edges, edges[1:]))
+        gap_text = f"{max_gap:.0f} с"
+    else:
+        gap_text = "успешных ответов нет"
+
+    # Самая длинная серия неудач подряд.
+    streak = best = 0
+    for e in sorted(ev):
+        streak = streak + 1 if e[1] != "ok" else 0
+        best = max(best, streak)
+
+    avg = sum(e[2] for e in ok) / len(ok) if ok else 0
+    mx = max((e[2] for e in ev), default=0)
+    expected = span / poll_interval()
+
+    def clock(ts):
+        return kyiv_from_utc(datetime.fromtimestamp(ts, timezone.utc)).strftime("%H:%M:%S")
+
+    times429 = ", ".join(clock(e[0]) for e in n429[:40]) or "нет"
+    if len(n429) > 40:
+        times429 += f" ... (всего {len(n429)})"
+
+    return (
+        f"📊 Отчёт за {span / 60:.0f} мин (версия {VERSION})\n"
+        f"Опрос раз в {poll_interval()} с. Запросов: {len(ev)} "
+        f"(опрос {len(polls)}, ожидалось ≈{expected:.0f}; /now {len(ev) - len(polls)})\n"
+        f"Ответы: 200 — {len(ok)}, 429 — {len(n429)}, таймаут — {n_timeout}, другое — {n_err}\n"
+        f"Время ответа: среднее {avg:.1f} с, максимум {mx:.1f} с\n"
+        f"Без успешного ответа: дольше всего {gap_text}, неудач подряд {best}\n"
+        f"429 в: {times429}\n"
+        f"Исходящий IP: {ip}"
+    )
 
 
 def bot_api(method, payload):
@@ -1188,10 +1283,14 @@ async def alerts_monitoring_loop():
             await asyncio.sleep(10)
             continue
 
+        started = None
         try:
             # Один запрос возвращает все активные тревоги по стране.
             register_api_request()
+            started = time.time()
             active_alerts = list(await alerts_client.get_active_alerts(use_cache=False))
+            note_request("ok", started)
+            started = None                  # запрос учтён, ошибки разбора ответа сюда не пишутся
             ALERTS_LAST_OK = time.time()
 
             # Пустой список — нормальный ответ: тревог по стране нет, значит
@@ -1224,9 +1323,9 @@ async def alerts_monitoring_loop():
             if ALERTS_FIRST_POLL_DONE is not None:
                 ALERTS_FIRST_POLL_DONE.set()
         except Exception as e:
-            print(f"Alerts API err: {e}", flush=True)
-            if "429" in str(e):
-                ALERTS_429_TIMES.append(time.time())    # для пульса
+            print(f"Alerts API err: {type(e).__name__}: {e}", flush=True)
+            if started is not None:
+                note_request(error_kind(e), started)    # для пульса и отчёта
 
         # use_cache=False: ровно один запрос за опрос (с кэшем библиотека при
         # изменении данных и при ошибке делает второй запрос).
@@ -1238,7 +1337,7 @@ async def alerts_monitoring_loop():
 # ============================================================
 # Формат пульса:
 #   всё в порядке:   «🟢 🔴 14:03»  (значок Киева, значок района, время)
-#   были ответы 429: «🟢 🔴 14:03 429×3»  (сколько за последний час)
+#   были ответы 429: «🟢 🔴 14:03 429×3»  (сколько за последние 10 минут)
 #   мониторинг off:  «⚪ ⚪ 14:03»
 #   есть проблемы:   «БД, Telegram»  (только список, без значков и времени)
 # Сообщение создаётся один раз, закрепляется и дальше только редактируется.
@@ -1428,6 +1527,17 @@ async def heartbeat_loop():
         await asyncio.sleep(300)
 
 
+async def report_loop():
+    """Раз в час (в начале часа) пишет в журнал отчёт по запросам к alerts.in.ua
+    за последние 60 минут. Тот же отчёт по команде /report."""
+    while True:
+        await asyncio.sleep(3600 - time.time() % 3600 + 5)
+        if setting("alerts") == "off":
+            continue
+        ip = await asyncio.to_thread(get_outbound_ip)
+        print(build_report(3600, ip), flush=True)
+
+
 async def db_keepalive_loop():
     """Раз в сутки делает лёгкий запрос к Supabase, чтобы бесплатный проект
     не «заснул» из-за недели без активности."""
@@ -1451,6 +1561,7 @@ async def reply(text):
     if ADMIN_CHAT_ID is None:
         print("reply: ADMIN_CHAT_ID не определён, ответ не отправлен", flush=True)
         return
+    print(f"Ответ: {text.splitlines()[0][:150] if text else ''}", flush=True)   # первая строка в журнал
     await notify(text, chat_id=ADMIN_CHAT_ID)
 
 
@@ -1502,9 +1613,11 @@ HELP_TEXT = (
     "/del слово — удалить слово или исключение\n"
     "(слово с # в начале отключено: правка в таблице + /reload)\n\n"
     "/list — настройки и список слов\n\n"
+    "/alerts — состояние мониторинга и пауза между запросами\n"
     "/alerts on | off — мониторинг воздушных тревог\n"
     "/alerts 15 — пауза между запросами к alerts.in.ua в секундах (от 10 до 120)\n"
-    "/restart — перезапустить бота; /restart clear — деплой с очисткой кэша сборки\n\n"
+    "/restart — деплой с очисткой кэша сборки (бот перезапустится сам)\n"
+    "/report — отчёт по запросам к alerts.in.ua за последний час\n\n"
     "/silent on | off — тихий режим: отбои, жёлтые тревоги и слова с пометкой 🔕 приходят без звука\n"
     "(при заданном расписании действует до ближайшей границы расписания)\n"
     "/silent 23-6 — тихий режим только в эти часы (киевское время)\n"
@@ -1639,6 +1752,14 @@ async def cmd_alerts(text):
     global BOT_SETTINGS
     val = text[8:].strip().lower()
 
+    if val == "":
+        # Без параметра: показываем состояние.
+        await reply(
+            f"ℹ️ alerts: {setting('alerts')}, запросы к alerts.in.ua раз в {poll_interval()} с "
+            f"({60 / poll_interval():.1f} в минуту, лимит сайта 12)"
+        )
+        return
+
     if val.isdigit():
         seconds = int(val)
         if not 10 <= seconds <= 120:
@@ -1661,7 +1782,7 @@ async def cmd_alerts(text):
         BOT_SETTINGS = {**BOT_SETTINGS, "alerts": val}
         # Пульс меняется сразу: ⚪ при off, статус тревог при on.
         await asyncio.to_thread(update_heartbeat, LAST_HEALTH_PROBLEMS)
-        await reply(f"✅ Настройка alerts: {val}")
+        await reply(f"✅ alerts: {val}, запросы раз в {poll_interval()} с")
     else:
         await reply("❌ Ошибка записи в БД")
 
@@ -1679,12 +1800,12 @@ def render_api_post(path, body=None):
 
 
 async def cmd_restart(text):
-    """/restart — перезапустить бота (Render API restart, без сборки).
-    /restart clear — Clear build cache & deploy: деплой с очисткой кэша сборки
-    (занимает несколько минут). Нужна переменная окружения RENDER_API_KEY."""
+    """/restart — Clear build cache & deploy: деплой с очисткой кэша сборки
+    (занимает несколько минут, бот перезапустится сам). «clear» после команды
+    допускается, но ничего не меняет. Нужна переменная окружения RENDER_API_KEY."""
     arg = text[8:].strip().lower()
     if arg not in ("", "clear"):
-        await reply("❌ Используйте /restart или /restart clear")
+        await reply("❌ Используйте /restart")
         return
     if not RENDER_API_KEY:
         await reply(
@@ -1693,12 +1814,8 @@ async def cmd_restart(text):
         )
         return
 
-    if arg == "clear":
-        path, body = "deploys", {"clearCache": "clear"}
-        started = "🔄 Запускаю деплой с очисткой кэша сборки. Это несколько минут, бот перезапустится сам."
-    else:
-        path, body = "restart", None
-        started = "🔄 Перезапускаю бота. Вернётся через минуту-две."
+    path, body = "deploys", {"clearCache": "clear"}
+    started = "🔄 Запускаю деплой с очисткой кэша сборки. Это несколько минут, бот перезапустится сам."
     # Сообщение уходит ДО запроса: после него Render выключит бота.
     await reply(started)
     try:
@@ -1872,14 +1989,26 @@ async def cmd_now():
     if api_requests_last_minute() >= API_LIMIT_PER_MIN - 1:
         await reply("⏳ Лимит запросов к API исчерпан, повторите через 10–15 секунд")
         return
+    started = None
     try:
         register_api_request()
+        started = time.time()
         active = list(await ALERTS_CLIENT.get_active_alerts(use_cache=False))
+        note_request("ok", started, "now")
+        started = None
         ALERTS_LAST_OK = time.time()
         await reply(format_status(compute_current_status(match_alerts(active))))
     except Exception as e:
-        print(f"/now err: {e}", flush=True)
+        print(f"/now err: {type(e).__name__}: {e}", flush=True)
+        if started is not None:
+            note_request(error_kind(e), started, "now")
         await reply(f"❌ Не удалось получить статус: {e}")
+
+
+async def cmd_report():
+    """/report — отчёт по запросам к alerts.in.ua за последний час."""
+    ip = await asyncio.to_thread(get_outbound_ip)
+    await reply(build_report(3600, ip))
 
 
 async def cmd_reload():
@@ -1919,6 +2048,10 @@ async def handle_my_commands(event):
 
     text = event.raw_text or ""
 
+    # Все команды (и опечатки в них) пишем в журнал.
+    if text.startswith("/"):
+        print(f"Команда: {text[:200]}", flush=True)
+
     # /add, /addsilent, /addstop: определяем тип по началу текста.
     for prefix, kind in ADD_COMMANDS:
         if text.startswith(prefix):
@@ -1929,7 +2062,7 @@ async def handle_my_commands(event):
         await cmd_del(text)
     elif text == "/list":
         await cmd_list()
-    elif text.startswith("/alerts "):
+    elif text == "/alerts" or text.startswith("/alerts "):
         await cmd_alerts(text)
     elif text == "/restart" or text.startswith("/restart "):
         await cmd_restart(text)
@@ -1939,10 +2072,15 @@ async def handle_my_commands(event):
         await cmd_second(text)
     elif text == "/now":
         await cmd_now()
+    elif text == "/report":
+        await cmd_report()
     elif text == "/help":
         await reply(HELP_TEXT)
     elif text == "/reload":
         await cmd_reload()
+    elif text.startswith("/"):
+        # Команда не распознана (опечатка, лишний символ, нет параметра).
+        await reply(f"❌ Не понял команду: {text[:60]}\nСписок команд: /help")
 
 
 # ============================================================
@@ -1997,11 +2135,8 @@ async def handle_new_message(event):
 async def log_outbound_ip():
     """Пишет в журнал исходящий IP сервиса (его видит alerts.in.ua; лимит запросов
     считается по нему). Узнаём его через api.ipify.org. Ошибки только в журнал."""
-    try:
-        ip = await asyncio.to_thread(lambda: requests.get("https://api.ipify.org", timeout=5).text.strip())
-        print(f"Исходящий IP: {ip}", flush=True)
-    except Exception as e:
-        print(f"Исходящий IP определить не удалось: {safe_error(e)}", flush=True)
+    ip = await asyncio.to_thread(get_outbound_ip)
+    print(f"Исходящий IP: {ip}", flush=True)
 
 
 async def start_telethon():
@@ -2034,6 +2169,7 @@ async def start_telethon():
         asyncio.create_task(heartbeat_loop())       # пульс и проверка здоровья
         asyncio.create_task(alerts_monitoring_loop())   # опрос тревог
         asyncio.create_task(db_keepalive_loop())    # суточный запрос к БД
+        asyncio.create_task(report_loop())          # часовой отчёт в журнал
 
         # Остаёмся подключёнными, пока клиент не отключится.
         await client.run_until_disconnected()
