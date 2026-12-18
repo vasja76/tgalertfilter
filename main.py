@@ -2,12 +2,20 @@
 ТРЕФИ — Telegram-бот: следит за каналами и воздушными тревогами.
 
 ======================================================================
-ВЕРСИЯ 5.17 (20261216)
+ВЕРСИЯ
 ======================================================================
-В этой версии: /restart (перезапуск через Render) и /restart clear (деплой с очисткой
-кэша сборки); /alerts 15 (пауза между запросами к alerts.in.ua в секундах);
-библиотека больше не шлёт по два запроса за опрос; при запуске в журнал пишется
-исходящий IP. Для /restart нужна переменная окружения RENDER_API_KEY.
+Текущая версия — константа VERSION в разделе 3 (её видно в логе при запуске
+и в /help). Как менять номер:
+    * цифры после точки: +1 при каждой правке кода;
+    * цифра до точки: только при существенных изменениях;
+    * в скобках: дата правки в формате ГГГГММДД.
+В этой версии (5.09): /silent. Расписание не сбрасывается от /silent on|off.
+При заданном расписании on/off действует до ближайшей границы расписания,
+потом снова управляет расписание. Расписание отключается командой /silent 0.
+В версии 5.08: когда режим, зависящий от времени, включается или выключается
+сам (тихий режим по расписанию и второй район по выходным), в общий чат
+приходит короткое сообщение без звука: «Режим silent включен.»,
+«Район 2 выключен.» и т.п.
 
 ======================================================================
 ЧТО ДЕЛАЕТ БОТ
@@ -24,39 +32,15 @@
    Отключить/включить: дописать/убрать «#» в панели Supabase и отправить
    боту /reload. В /list такие слова показываются отдельным блоком 💤.
 2. ТРЕВОГИ. Раз в 12 секунд спрашивает API воздушных тревог (alerts.in.ua)
-   и присылает сообщения о тревогах (с типом угрозы и временем) и об отбоях
-   для Киева и Фастовского р-на. Сообщения написаны по-русски (так их читает
-   Siri), например:
-       «🔴 Тревога Фастовский р-н / Красная (баллистика) 20:50:07»
-       «🟡 Тревога Киев / Жёлтая (дроны) 20:43:12»
-       «🟢 Отбой Фастовский р-н»
-   Время из ответа сайта, киевское, с секундами; у «Отбой» времени нет. Если
-   сайт не прислал угрозу или время, этой части в сообщении просто нет.
-   Тревога без цвета (сайт прислал тревогу, а красный или жёлтый не указал)
-   не считается отбоем: приходит «❓ Тревога … / Неопределённая», без звука
-   в тихом режиме, как жёлтая.
-   Посты из каналов по ключевым словам приходят в исходном виде (на языке
-   канала).
+   и присылает сообщения о тревогах и отбоях для Киева и Фастівського р-ну.
 3. ПУЛЬС. В общем чате висит закреплённое сообщение: два значка
-   (Киев, Фастовский р-н) и время. Если что-то сломалось, вместо него
-   показывается список проблем, например «БД, Telegram». Если за последний
-   час alerts.in.ua отвечал 429 (слишком много запросов с вашего IP: на
-   Render исходящие IP общие для всех сервисов региона), после времени
-   показывается «429×число», например «🟢 🟢 14:03 429×3».
+   (Київ, Фастівський р-н) и время. Если что-то сломалось, вместо него
+   показывается список проблем, например «БД, Telegram».
 4. КОМАНДЫ. Вы пишете боту в ЛИЧНОМ чате с ним, бот отвечает туда же.
    Команды принимаются только с вашего аккаунта.
-5. ТИХИЕ СООБЩЕНИЯ ПРОЧИТАННЫМИ. С /silent read бот через ваш аккаунт отмечает
-   прочитанными сообщения, отправленные без звука (кроме случая, когда в чате
-   есть непрочитанное важное). /silent noread выключает.
-6. РЕЖИМЫ ПО ВРЕМЕНИ. Тихий режим по расписанию (/silent 23-6, /silent weekend
-   on) и второй район по выходным (/2 weekend) включаются и выключаются сами,
-   без сообщений в чат.
-7. ЖУРНАЛ ОСТАНОВКИ. При остановке бота в журнал Render пишется причина:
-   «Получен сигнал остановки (SIGTERM)…» (остановку или перезапуск сделал
-   Render или вы), «Telethon отключился, программа завершается» (клиент
-   Telegram отключился, программа закончилась сама) или «Telethon err: …»
-   (ошибка Telethon). Если перед новым запуском нет ни одной такой строки,
-   процесс убили жёстко (например, из-за нехватки памяти).
+5. РЕЖИМЫ ПО ВРЕМЕНИ. Тихий режим по расписанию (/silent 23-6) и второй район
+   по выходным (/2 weekend) включаются и выключаются сами. В общий чат
+   приходит короткое сообщение без звука (schedule_notice_loop).
 
 ======================================================================
 ГДЕ ЧТО ХРАНИТСЯ
@@ -88,8 +72,6 @@ SQL для создания таблиц (выполняется один раз
     alerts = on | off                    — мониторинг тревог
     silent = on | off                    — ручной тихий режим (когда нет расписания)
     silent_window = off | 23:00-06:00    — расписание тихого режима (киевское время)
-    silent_weekend = on | off            — в выходные тихо круглосуточно
-    silent_read = on | off               — тихие сообщения сразу помечать прочитанными
     silent_override = none | on|2026-11-18T06:00
                                          — ручное on/off при расписании, действует
                                            до указанного времени (служебная строка)
@@ -104,14 +86,9 @@ SQL для создания таблиц (выполняется один раз
     /del слово          удалить слово или исключение
     /list               настройки и список слов
     /alerts on|off      включить/выключить мониторинг тревог
-    /alerts 15          пауза между запросами к alerts.in.ua в секундах (10-120)
-    /restart            перезапустить бота (через Render API)
-    /restart clear      деплой с очисткой кэша сборки (Clear build cache & deploy)
     /silent on|off      тихий режим (при расписании: до ближайшей границы расписания)
     /silent 23-6        тихий режим только в эти часы (расписание)
-    /silent weekend on|off   в выходные тихо круглосуточно (как в /2 weekend)
-    /silent read|noread      тихие сообщения сразу помечать прочитанными (или нет)
-    /silent 0           отключить расписание тихого режима (окно и выходные)
+    /silent 0           отключить расписание тихого режима
     /2 on|off|weekend   второй район (из REGIONS): всегда / выключен / выключен
                         на выходных (пт 18:00 - пн 07:00, киевское время)
     /now                статус тревог прямо сейчас (внеочередной запрос)
@@ -143,7 +120,6 @@ SQL для создания таблиц (выполняется один раз
 import asyncio                              # асинхронная работа: все циклы бота
 import os                                   # чтение переменных окружения
 import re                                   # разбор времени в /silent 23-6
-import signal                                # сигнал остановки от Render (SIGTERM)
 import time                                 # time.time() — секунды для таймеров
 import threading                            # поток для Flask и блокировка пульса
 from collections import deque               # очередь времён запросов к API тревог
@@ -152,8 +128,6 @@ from datetime import datetime, timezone, timedelta   # работа со вре�
 from flask import Flask                     # веб-сервер для Render
 from telethon import TelegramClient, events # клиент Telegram (ваш аккаунт)
 from telethon.sessions import StringSession # сохранённый вход без телефона
-from telethon.tl.functions.messages import GetPeerDialogsRequest   # сколько прочитано в чате
-from telethon.tl.types import InputDialogPeer
 import requests                             # запросы к Bot API Telegram
 from alerts_in_ua import AsyncClient as AlertsClient   # API воздушных тревог
 from supabase import create_client, Client  # база данных Supabase
@@ -185,7 +159,7 @@ def run_flask():
 # 3. ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ И КОНСТАНТЫ
 # ============================================================
 # Версия бота (правила изменения номера: см. «ВЕРСИЯ» в начале файла).
-VERSION = "5.17 (20261216)"
+VERSION = "5.09 (20261118)"
 
 # Переменные окружения задаются на Render (Environment). В коде их менять
 # не нужно.
@@ -196,8 +170,6 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN")             # токен бота от @
 MY_TELEGRAM_ID = int(os.environ.get("MY_TELEGRAM_ID"))  # ID общего чата/канала
 SESSION_STRING = os.environ.get("SESSION_STRING")   # вход вашего аккаунта
 ALERTS_API_TOKEN = os.environ.get("ALERTS_API_TOKEN")   # токен alerts.in.ua
-RENDER_API_KEY = os.environ.get("RENDER_API_KEY")       # ключ API Render (для /restart), необязательный
-RENDER_SERVICE_ID = os.environ.get("RENDER_SERVICE_ID", "srv-dbaspku7bikc73ar3kbg")   # номер сервиса в Render
 
 # SUPABASE_KEY — секретный ключ (service_role / secret). Он обходит RLS и
 # должен храниться только на сервере.
@@ -258,16 +230,15 @@ DEFAULT_KEYWORDS = [
 # РАЙОНЫ, за которыми следит бот (обычно два). Чтобы сменить район,
 # поправьте эту таблицу и задеплойте код.
 # Формат строки:  (номер региона, "название", "запасной поиск")
-#   номер региона  — location_uid из API alerts.in.ua (Киев = 31)
+#   номер региона  — location_uid из API alerts.in.ua (Київ = 31)
 #   название       — как район назван в сообщениях о тревогах
 #   запасной поиск — НЕобязательно: часть названия из API строчными буквами;
 #                    срабатывает, если номер вдруг не совпал.
-#                    Пишется по-украински, как в API (в сообщениях не
-#                    показывается). Можно не указывать, например: (31, "Киев")
+#                    Можно не указывать, например: (31, "Київ")
 # Порядок важен: первый район — первый значок в пульсе.
 REGIONS = [
-    (31, "Киев", "м. київ"),
-    (77, "Фастовский р-н", "фастів"),
+    (31, "Київ", "м. київ"),
+    (77, "Фастівський р-н", "фастів"),
 ]
 
 
@@ -295,18 +266,10 @@ WATCHED_DISTRICTS = _build_districts(REGIONS)
 # Настройки по умолчанию (используются, пока в таблице нет своей строки).
 #   alerts: on | off — мониторинг тревог
 #   silent: on | off — ручной тихий режим (действует, когда расписания нет).
-#           В тихом режиме без звука приходят «Отбой», жёлтые тревоги и слова
+#           В тихом режиме без звука приходят «Відбій», жёлтые тревоги и слова
 #           с пометкой 🔕. Красные тревоги всегда со звуком.
 #   silent_window: off | «23:00-06:00» — расписание тихого режима
 #           (/silent 23-6; /silent 0 отключает расписание).
-#   silent_weekend: on | off — в выходные тихо круглосуточно (/silent weekend
-#           on|off). Границы выходных: WEEKEND_START и WEEKEND_END. Работает
-#           вместе с расписанием: тихо, если сейчас окно ИЛИ выходные.
-#   alerts_interval: число секунд — пауза между запросами к alerts.in.ua
-#           (/alerts 15; от 10 до 120). Лимит сайта: 12 запросов в минуту с IP.
-#   silent_read: on | off — тихие сообщения (без звука) сразу помечаются
-#           прочитанными (/silent read|noread), чтобы непрочитанное значило
-#           «важное». Если важное ещё не прочитано, тихие не помечаются.
 #   silent_override: none | «on|2026-11-18T06:00» — ручное включение или
 #           выключение (/silent on|off) при заданном расписании: действует
 #           до ближайшей границы расписания (указана киевским временем),
@@ -318,9 +281,6 @@ DEFAULT_SETTINGS = {
     "alerts": "on",
     "silent": "off",
     "silent_window": "off",
-    "silent_weekend": "off",
-    "silent_read": "off",
-    "alerts_interval": "15",
     "silent_override": "none",
     "second": "on",
 }
@@ -523,7 +483,6 @@ BOT_SETTINGS = _initial_settings or dict(DEFAULT_SETTINGS)
 # --- Тревоги ---
 ALERTS_CLIENT = None            # клиент API тревог (создаётся в цикле тревог, им же пользуется /now)
 ALERTS_LAST_OK = time.time()    # когда API тревог отвечал в последний раз (для пульса)
-ALERTS_429_TIMES = deque()      # времена ответов 429 от alerts.in.ua за последний час (для пульса)
 API_REQUEST_TIMES = deque()     # времена запросов к API за последнюю минуту (для лимита)
 ALERTS_FIRST_POLL_DONE = None   # событие «первый опрос выполнен» (создаётся при запуске)
 
@@ -531,7 +490,7 @@ ALERTS_FIRST_POLL_DONE = None   # событие «первый опрос вы�
 HEARTBEAT_MESSAGE_ID = None     # ID закреплённого сообщения (None — ещё не создано)
 LAST_PULSE_TEXT = None          # текст, который сейчас показан в пульсе
 HEARTBEAT_LOCK = threading.Lock()   # пульс обновляют два цикла: блокировка исключает дубли
-PULSE_LEVELS = {}               # статус районов в пульсе: {"r31": None|"yellow"|"red"|"unknown", ...}
+PULSE_LEVELS = {}               # статус районов в пульсе: {"r31": None|"yellow"|"red", ...}
 LAST_HEALTH_PROBLEMS = []       # список проблем из последней проверки здоровья
 
 # --- Команды ---
@@ -651,53 +610,13 @@ def active_silent_override(now=None):
     return None
 
 
-def scheduled_silent(now):
-    """Тихо ли сейчас ПО РАСПИСАНИЮ (без учёта ручного переключения).
-
-    Возвращает None, если расписания нет (ни окна /silent 23-6, ни выходных).
-    Иначе True, если сейчас окно ИЛИ выходные (/silent weekend on)."""
-    window = parse_silent_window(silent_window_value())
-    weekend = setting("silent_weekend") == "on"
-    if window is None and not weekend:
-        return None
-    if weekend and in_weekend(now):
-        return True
-    if window is None:
-        return False
-    start, end = window
-    minutes = now.hour * 60 + now.minute
-    if start < end:
-        return start <= minutes < end       # обычное окно, например 6-23
-    return minutes >= start or minutes < end    # окно через полночь, например 23-6
-
-
-def next_silent_boundary(now=None):
-    """Ближайший момент, когда расписание ПЕРЕКЛЮЧИТ тихий режим (начало или
-    конец окна, начало или конец выходных, но только если состояние при этом
-    правда меняется). Возвращает datetime без часового пояса (киевское время).
-    До этого момента действует ручное /silent on|off."""
+def next_silent_boundary(window, now=None):
+    """Ближайшая граница окна (его начало или конец) строго после now.
+    Возвращает datetime без часового пояса (киевское время)."""
     now = (now or kyiv_now()).replace(tzinfo=None)
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
-
-    # Все границы на ближайшие дни: окно по дням, выходные по неделям.
-    candidates = []
-    window = parse_silent_window(silent_window_value())
-    if window:
-        for day in range(8):
-            for minute in window:
-                candidates.append(midnight + timedelta(days=day, minutes=minute))
-    if setting("silent_weekend") == "on":
-        monday = midnight - timedelta(days=now.weekday())
-        for week in (0, 1):
-            for weekday, hour in (WEEKEND_START, WEEKEND_END):
-                candidates.append(monday + timedelta(weeks=week, days=weekday, hours=hour))
-
-    later = sorted(c for c in candidates if c > now)
-    current = scheduled_silent(now)
-    for c in later:
-        if scheduled_silent(c) != current:
-            return c            # первая граница, на которой состояние меняется
-    return later[0] if later else now + timedelta(days=1)
+    candidates = [midnight + timedelta(days=d, minutes=m) for d in (0, 1) for m in window]
+    return min(c for c in candidates if c > now)
 
 
 def silent_mode(now=None):
@@ -705,29 +624,32 @@ def silent_mode(now=None):
 
     Порядок: 1) расписания нет: ручная настройка silent (on / off);
     2) расписание есть и действует ручное переключение (/silent on|off):
-    оно, до ближайшей границы расписания; 3) иначе: по расписанию
-    (окно /silent 23-6 или выходные /silent weekend on).
+    оно, до ближайшей границы расписания; 3) иначе: по расписанию.
     Параметр now нужен только для тестов (по умолчанию берётся текущее время)."""
-    now = now or kyiv_now()
-    scheduled = scheduled_silent(now)
-    if scheduled is None:
+    window = parse_silent_window(silent_window_value())
+    if window is None:
         # Расписания нет (или оно непонятно: например, поправили в таблице
         # вручную). Безопаснее, чтобы всё, кроме явного on, шло со звуком.
         return setting("silent") == "on"
 
+    now = now or kyiv_now()
     override = active_silent_override(now)
     if override:
         return override[0] == "on"
-    return scheduled
+
+    start, end = window
+    minutes = now.hour * 60 + now.minute
+    if start < end:
+        return start <= minutes < end       # обычное окно, например 6-23
+    return minutes >= start or minutes < end    # окно через полночь, например 23-6
 
 
 def silent_description():
     """Текст о тихом режиме для /list и /silent, например:
-    'off', 'on' или '17:00-08:00 + выходные (пт 18:00 - пн 07:00) (сейчас тихо, вручную до 08:00)'."""
+    'off', 'on' или '23:00-06:00 (сейчас тихо, вручную до 06:00)'."""
     raw_window = silent_window_value()
     window = parse_silent_window(raw_window)
-    weekend = setting("silent_weekend") == "on"
-    if window is None and not weekend:
+    if window is None:
         manual = setting("silent")
         text = manual if manual in ("on", "off") else f"{manual} (непонятное значение, считается off)"
         if raw_window not in ("off", manual):
@@ -735,13 +657,8 @@ def silent_description():
         return text
 
     now = kyiv_now()
-    parts = []
-    if window:
-        parts.append(format_window(window))
-    if weekend:
-        parts.append(f"выходные ({weekend_text()})")
     state = "тихо" if silent_mode(now) else "со звуком"
-    text = f"{' + '.join(parts)} (сейчас {state}"
+    text = f"{format_window(window)} (сейчас {state}"
     override = active_silent_override(now)
     if override:
         until = override[1]
@@ -834,32 +751,6 @@ client = TelegramClient(
 )
 
 
-def safe_error(e):
-    """Текст ошибки для журнала без токена бота. Ошибки requests содержат адрес
-    запроса, а в нём токен: в журнал Render он попадать не должен."""
-    text = str(e)
-    for secret, name in ((BOT_TOKEN, "<BOT_TOKEN>"), (RENDER_API_KEY, "<RENDER_API_KEY>")):
-        if secret:
-            text = text.replace(secret, name)
-    return text
-
-
-def poll_interval():
-    """Пауза между запросами к alerts.in.ua в секундах (настройка /alerts 15)."""
-    try:
-        return max(10, min(120, int(setting("alerts_interval"))))
-    except (TypeError, ValueError):
-        return 15
-
-
-def recent_429_count():
-    """Сколько ответов 429 от alerts.in.ua было за последний час."""
-    border = time.time() - 3600
-    while ALERTS_429_TIMES and ALERTS_429_TIMES[0] < border:
-        ALERTS_429_TIMES.popleft()
-    return len(ALERTS_429_TIMES)
-
-
 def bot_api(method, payload):
     """Вызов Bot API Telegram (от имени бота).
 
@@ -876,7 +767,6 @@ def send_telegram_alert(text, silent=False, chat_id=None):
 
     silent  — True: без звука (флаг disable_notification).
     chat_id — куда слать; по умолчанию в общий чат MY_TELEGRAM_ID.
-    Возвращает номер отправленного сообщения (или None, если отправка не удалась).
     Ошибки только пишутся в лог: сбой отправки не должен останавливать бота.
     Из async-кода вызывайте notify(), а не эту функцию напрямую."""
     payload = {
@@ -889,58 +779,16 @@ def send_telegram_alert(text, silent=False, chat_id=None):
         res = bot_api("sendMessage", payload)
         if not res.get("ok"):
             print(f"Send fail: {res}", flush=True)
-            return None
-        return res["result"]["message_id"]
     except Exception as e:
-        print(f"Send err: {safe_error(e)}", flush=True)
-        return None
-
-
-LAST_LOUD_ID = 0    # номер последнего сообщения со звуком («важного») в общем чате
-
-
-async def mark_read_if_safe(message_id):
-    """Отмечает прочитанными сообщения общего чата до message_id (через ваш аккаунт).
-
-    Telegram хранит только «прочитано до такого-то номера», поэтому нельзя
-    пометить одно тихое сообщение и оставить непрочитанным более раннее важное.
-    Поэтому, если в чате есть непрочитанное важное (со звуком), ничего не
-    трогаем. После перезапуска бот не помнит, какие сообщения были важными:
-    тогда ничего не помечаем, пока в чате есть любое непрочитанное.
-    Любая ошибка только пишется в лог."""
-    try:
-        try:
-            peer = await client.get_input_entity(MY_TELEGRAM_ID)
-        except ValueError:
-            await client.get_dialogs()      # заполнить кэш чатов и повторить
-            peer = await client.get_input_entity(MY_TELEGRAM_ID)
-
-        res = await client(GetPeerDialogsRequest(peers=[InputDialogPeer(peer)]))
-        dialog = res.dialogs[0]
-        if LAST_LOUD_ID:
-            if LAST_LOUD_ID > dialog.read_inbox_max_id:
-                return      # важное ещё не прочитано: тихие не помечаем
-        elif dialog.unread_count > 0:
-            return          # после перезапуска: что именно непрочитано, неизвестно
-        await client.send_read_acknowledge(peer, max_id=message_id)
-    except Exception as e:
-        print(f"mark_read err: {e}", flush=True)
+        print(f"Send err: {e}", flush=True)
 
 
 async def notify(text, silent=False, chat_id=None):
     """Асинхронная обёртка над send_telegram_alert.
 
     Отправка идёт в отдельном потоке: если у Telegram проблемы с сетью,
-    ожидание до 10 секунд не замораживает остальной бот.
-    В общем чате запоминаем номер последнего сообщения со звуком, а тихие при
-    /silent read сразу помечаем прочитанными (см. mark_read_if_safe)."""
-    global LAST_LOUD_ID
-    message_id = await asyncio.to_thread(send_telegram_alert, text, silent, chat_id)
-    if message_id and chat_id is None:
-        if not silent:
-            LAST_LOUD_ID = message_id
-        elif setting("silent_read") == "on":
-            await mark_read_if_safe(message_id)
+    ожидание до 10 секунд не замораживает остальной бот."""
+    await asyncio.to_thread(send_telegram_alert, text, silent, chat_id)
 
 
 # ============================================================
@@ -950,17 +798,10 @@ async def notify(text, silent=False, chat_id=None):
 #   1. Раз в 12 секунд ОДИН запрос к API: он возвращает все активные
 #      тревоги по стране.
 #   2. Из них выбираем наши районы (WATCHED_DISTRICTS) и получаем статус
-#      каждого: None (отбой), "yellow", "red" или "unknown" (тревога есть,
-#      а цвет не указан).
+#      каждого: None (отбой), "yellow" или "red".
 #   3. Сравниваем с прошлым статусом. Сообщение отправляется только если
 #      статус изменился.
-#   4. Районы с одинаковым новым статусом (и одинаковыми угрозой и временем)
-#      объединяются в одно сообщение, иначе остаются отдельными.
-#   5. К сообщению о тревоге добавляются угрозы (поле threats) и время:
-#      «🔴 Тревога Киев / Красная (баллистика) 20:50:07». Время из ответа сайта
-#      (UTC), переводится в киевское. Новая тревога (была тишина): время начала
-#      тревоги (started_at). Смена цвета: время самой ранней угрозы нового
-#      цвета, а если угроз нет, без времени. «Отбой»: без времени.
+#   4. Районы с одинаковым новым статусом объединяются в одно сообщение.
 
 def api_requests_last_minute():
     """Сколько запросов к API тревог сделано за последние 60 секунд
@@ -976,30 +817,14 @@ def register_api_request():
     API_REQUEST_TIMES.append(time.time())
 
 
-# Названия угроз (поле threats) для сообщений. Слева название из API,
-# справа текст в сообщении. Если угрозы нет в таблице, выводится как есть.
-THREAT_NAMES = {
-    "tactic_aircraft_activity": "ближняя авиация",
-    "strategic_aircraft_activity": "дальняя авиация",
-    "mig31k_departure": "МиГ-31К",
-    "ballistic_missiles": "баллистика",
-    "cruise_missiles": "крылатые ракеты",
-    "unspecified_missiles": "ракеты",
-    "drones": "дроны",
-    "guided_aerial_bombs": "КАБы",
-    "air_defense": "ПВО",
-    "unknown": "неизвестно",
-}
+def compute_current_status(active_alerts):
+    """Определяет статус наших районов по списку тревог из API.
 
-
-def match_alerts(active_alerts):
-    """Находит тревогу каждого нашего района в списке тревог из API.
-
-    Возвращает {ключ района: тревога} только для районов, которые отслеживаются
-    сейчас (active_districts) и есть в списке. Района нет в словаре: у него отбой.
-    Если у района несколько записей, берётся последняя."""
+    Возвращает словарь {ключ района: None | "yellow" | "red"} только для
+    районов, которые отслеживаются сейчас (active_districts).
+    Если района в списке нет, значит у него отбой (None)."""
     districts = active_districts()
-    found = {}
+    current = {d["key"]: None for d in districts}
     for alert in active_alerts:
         uid = int(alert.location_uid) if alert.location_uid else 0
         title = (alert.location_title or "").lower()
@@ -1007,105 +832,15 @@ def match_alerts(active_alerts):
             # Район находим по коду, а если не совпал, то по названию
             # (если запасной поиск задан: пустая строка нашла бы любой район).
             if uid == d["uid"] or (d["title_part"] and d["title_part"] in title):
-                found[d["key"]] = alert
+                current[d["key"]] = alert.alert_level
                 break
-    return found
-
-
-def alert_level_of(alert):
-    """Цвет тревоги: "red", "yellow" или "unknown" (тревога есть, а цвет не
-    указан или непонятен). None здесь не бывает: тревога в списке есть, значит
-    это не отбой."""
-    level = str(alert.alert_level or "").lower()
-    return level if level in ("red", "yellow") else "unknown"
-
-
-def compute_current_status(found):
-    """Статус наших районов по результату match_alerts.
-
-    Возвращает словарь {ключ района: None | "yellow" | "red" | "unknown"} только
-    для районов, которые отслеживаются сейчас (active_districts).
-    Если района нет в found, значит у него отбой (None)."""
-    return {
-        d["key"]: (alert_level_of(found[d["key"]]) if d["key"] in found else None)
-        for d in active_districts()
-    }
-
-
-def _field(obj, name):
-    """Поле объекта из ответа API: атрибут (объект библиотеки) или ключ
-    словаря. Если поля нет, возвращает None."""
-    if isinstance(obj, dict):
-        return obj.get(name)
-    return getattr(obj, name, None)
-
-
-def _to_utc(value):
-    """Время из ответа API (строка вида «2026-11-18T12:24:06.926Z» или datetime)
-    в datetime в UTC. Если времени нет или формат непонятен, возвращает None."""
-    try:
-        if not value:
-            return None
-        if isinstance(value, str):
-            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        if value.tzinfo is None:
-            value = value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc)
-    except Exception:
-        return None
-
-
-def alert_suffix(alert, level, new_alert):
-    """Хвост сообщения о тревоге: угрозы и время, например « (баллистика) 20:50:07».
-
-    alert     — тревога района из API;
-    level     — её цвет ("red", "yellow" или "unknown");
-    new_alert — True, если до этого была тишина (новая тревога).
-    Время: у новой тревоги время начала тревоги (started_at); при смене цвета
-    время самой ранней угрозы нового цвета (если угроз нет, времени нет).
-    Если сайт не прислал угрозу или время, этой части нет. Ошибка разбора угроз
-    или времени не должна останавливать мониторинг: тогда этой части просто нет."""
-    names = []      # названия угроз нужного цвета
-    starts = []     # время начала этих угроз
-    try:
-        for t in _field(alert, "threats") or []:
-            t_level = str(_field(t, "level") or "").lower()
-            if level != "unknown" and t_level and t_level != level:
-                continue            # угроза другого цвета (например, жёлтая при красной тревоге)
-            kind = _field(t, "threat_type")
-            if kind:
-                name = THREAT_NAMES.get(str(kind), str(kind))
-                if name not in names:
-                    names.append(name)
-            started = _to_utc(_field(t, "started_at"))
-            if started:
-                starts.append(started)
-    except Exception as e:
-        # Угрозы не разобрались: сообщение уйдёт без них (время всё равно попробуем).
-        print(f"alert_suffix threats err: {e}", flush=True)
-
-    when = None
-    try:
-        if new_alert:
-            when = _to_utc(_field(alert, "started_at"))
-        elif starts:
-            when = min(starts)
-    except Exception as e:
-        print(f"alert_suffix time err: {e}", flush=True)
-
-    text = ""
-    if names:
-        text += f" ({', '.join(names)})"
-    if when:
-        text += " " + kyiv_from_utc(when).strftime("%H:%M:%S")
-    return text
+    return current
 
 
 # Подписи статусов для команды /now.
 STATUS_TEXT = {
     "red": "🔴 красная тревога",
     "yellow": "🟡 жёлтая тревога",
-    "unknown": "❓ тревога, цвет не указан",
     None: "🟢 тревоги нет",
 }
 
@@ -1121,44 +856,31 @@ def format_status(current):
     return "\n".join(lines)
 
 
-def build_alert_messages(changes, found, last_status):
+def build_alert_messages(changes):
     """Готовит сообщения о смене статуса.
 
-    changes     — {ключ района: новый статус} только для изменившихся районов;
-    found       — тревоги районов из API (результат match_alerts);
-    last_status — прошлые статусы (до этого опроса): по ним видно, новая ли это
-                  тревога (была тишина) или просто сменился цвет.
-    Возвращает список (текст, без_звука). Районы с одинаковым новым статусом,
-    угрозами и временем объединяются в одно сообщение («Киев и Фастовский р-н»),
-    остальные идут отдельными сообщениями."""
-    # Группируем названия районов по (новый статус, угрозы и время).
-    # Порядок: как в WATCHED_DISTRICTS.
+    changes — {ключ района: новый статус} только для изменившихся районов.
+    Возвращает список (текст, без_звука). Районы с одинаковым новым статусом
+    объединяются в одно сообщение («Київ і Фастівський р-н»), разные
+    остаются отдельными сообщениями."""
+    # Группируем названия районов по новому статусу (порядок — как в WATCHED_DISTRICTS).
     groups = {}
     for d in WATCHED_DISTRICTS:
-        key = d["key"]
-        if key not in changes:
-            continue
-        level = changes[key]
-        suffix = ""
-        if level in ("red", "yellow", "unknown") and key in found:
-            suffix = alert_suffix(found[key], level, last_status.get(key) is None)
-        groups.setdefault((level, suffix), []).append(d["name"])
+        if d["key"] in changes:
+            groups.setdefault(changes[d["key"]], []).append(d["name"])
 
     messages = []
-    for (level, suffix), names in groups.items():
-        joined = " и ".join(names)
+    for level, names in groups.items():
+        joined = " і ".join(names)
         if level == "red":
             # Красная тревога всегда со звуком.
-            messages.append((f"🔴 Тревога {joined} / Красная{suffix}", False))
+            messages.append((f"🔴 Тривога {joined} / Червоний рівень", False))
         elif level == "yellow":
             # Жёлтая: без звука в тихом режиме.
-            messages.append((f"🟡 Тревога {joined} / Жёлтая{suffix}", silent_mode()))
-        elif level == "unknown":
-            # Цвет не указан: без звука в тихом режиме (как жёлтая).
-            messages.append((f"❓ Тревога {joined} / Неопределённая{suffix}", silent_mode()))
+            messages.append((f"🟡 Тривога {joined} / Жовтий рівень", silent_mode()))
         elif level is None:
-            # Отбой: без времени, без звука в тихом режиме.
-            messages.append((f"🟢 Отбой {joined}", silent_mode()))
+            # Відбій: без звука в тихом режиме.
+            messages.append((f"🟢 Відбій {joined}", silent_mode()))
     return messages
 
 
@@ -1191,18 +913,17 @@ async def alerts_monitoring_loop():
         try:
             # Один запрос возвращает все активные тревоги по стране.
             register_api_request()
-            active_alerts = list(await alerts_client.get_active_alerts(use_cache=False))
+            active_alerts = list(await alerts_client.get_active_alerts())
             ALERTS_LAST_OK = time.time()
 
             # Пустой список — нормальный ответ: тревог по стране нет, значит
             # в наших районах отбой. Ошибки запроса (сеть, токен) выбрасывают
             # исключение (см. except ниже) и статусы не меняют.
-            found = match_alerts(active_alerts)
-            current = compute_current_status(found)
+            current = compute_current_status(active_alerts)
 
             # 1. Сообщения только по тем районам, где статус изменился.
             changes = {k: v for k, v in current.items() if v != last_status[k]}
-            for text, silent in build_alert_messages(changes, found, last_status):
+            for text, silent in build_alert_messages(changes):
                 await notify(text, silent=silent)
 
             # 2. Пульс показывает статус каждого района отдельным значком,
@@ -1215,7 +936,7 @@ async def alerts_monitoring_loop():
 
             # Район, который сейчас не отслеживается (/2 off, выходные при /2 weekend),
             # «забываем»: при включении он начнёт с чистого листа. Активная тревога
-            # тогда даст сообщение, а устаревшего «Отбой» не будет.
+            # тогда даст сообщение, а устаревшего «Відбій» не будет.
             for key in last_status:
                 if key not in current:
                     last_status[key] = None
@@ -1225,12 +946,8 @@ async def alerts_monitoring_loop():
                 ALERTS_FIRST_POLL_DONE.set()
         except Exception as e:
             print(f"Alerts API err: {e}", flush=True)
-            if "429" in str(e):
-                ALERTS_429_TIMES.append(time.time())    # для пульса
 
-        # use_cache=False: ровно один запрос за опрос (с кэшем библиотека при
-        # изменении данных и при ошибке делает второй запрос).
-        await asyncio.sleep(poll_interval())     # пауза между опросами (/alerts 15)
+        await asyncio.sleep(12)     # пауза между опросами (не более 5 запросов в минуту)
 
 
 # ============================================================
@@ -1238,12 +955,11 @@ async def alerts_monitoring_loop():
 # ============================================================
 # Формат пульса:
 #   всё в порядке:   «🟢 🔴 14:03»  (значок Киева, значок района, время)
-#   были ответы 429: «🟢 🔴 14:03 429×3»  (сколько за последний час)
 #   мониторинг off:  «⚪ ⚪ 14:03»
 #   есть проблемы:   «БД, Telegram»  (только список, без значков и времени)
 # Сообщение создаётся один раз, закрепляется и дальше только редактируется.
 
-PULSE_EMOJI = {None: "🟢", "yellow": "🟡", "red": "🔴", "unknown": "❓"}
+PULSE_EMOJI = {None: "🟢", "yellow": "🟡", "red": "🔴"}
 
 
 def update_heartbeat(problems=None):
@@ -1277,9 +993,6 @@ def _update_heartbeat(problems=None):
                 for d in active_districts()
             )
         text = f"{emojis} {kyiv_now().strftime('%H:%M')}"
-        n429 = recent_429_count()
-        if n429 and monitoring_enabled():
-            text += f" 429×{n429}"      # alerts.in.ua отвечал «слишком много запросов»
 
     # --- 2. Если текст не изменился, ничего не отправляем ---
     # (Telegram ответил бы «message is not modified».)
@@ -1308,7 +1021,7 @@ def _update_heartbeat(problems=None):
                     "disable_notification": True,
                 })
         except Exception as e:
-            print(f"Pulse err: {safe_error(e)}", flush=True)
+            print(f"Pulse err: {e}", flush=True)
 
     # --- 3b. Сообщение есть: редактируем текст ---
     else:
@@ -1325,7 +1038,7 @@ def _update_heartbeat(problems=None):
                 # обновлении создадим новое.
                 HEARTBEAT_MESSAGE_ID = None
         except Exception as e:
-            print(f"Pulse err: {safe_error(e)}", flush=True)
+            print(f"Pulse err: {e}", flush=True)
 
 
 # ============================================================
@@ -1403,7 +1116,6 @@ async def heartbeat_loop():
             pass
 
     last_problems = None        # какой список проблем показан сейчас
-    last_429 = 0                # сколько 429 показано в пульсе сейчас
     checks_since_update = 0     # сколько проверок прошло с последнего обновления
 
     while True:
@@ -1414,18 +1126,51 @@ async def heartbeat_loop():
         problems = await check_health()
         LAST_HEALTH_PROBLEMS = problems     # запоминаем для цикла тревог и команд
 
-        # Обновляем при смене проблем или числа 429 либо каждую вторую
-        # проверку (= 10 минут).
-        n429 = recent_429_count()
-        if problems != last_problems or n429 != last_429 or checks_since_update >= 2:
+        # Обновляем при смене проблем или каждую вторую проверку (= 10 минут).
+        if problems != last_problems or checks_since_update >= 2:
             # Отправка идёт через requests: выносим из цикла событий.
             await asyncio.to_thread(update_heartbeat, problems)
             last_problems = problems
-            last_429 = n429
             checks_since_update = 0
 
         checks_since_update += 1
         await asyncio.sleep(300)
+
+
+async def schedule_notice_loop():
+    """Раз в 30 секунд проверяет режимы, зависящие от времени (тихий режим по
+    расписанию и /2 weekend), и пишет в общий чат короткое сообщение, когда
+    режим включился или выключился САМ.
+
+    Сообщение отправляется только если настройка не менялась, а состояние
+    изменилось: значит, сработало время. Если режим поменяла команда
+    (/silent, /2, /reload), сообщения в чат нет: ответ приходит в личный чат.
+    Сообщения идут без звука. Расчёт локальный, запросов в сеть нет."""
+    # (имя режима, функция «настройки режима» — если они поменялись, значит
+    #  поменяла команда, функция «режим сейчас включён?», текст при включении,
+    #  текст при выключении, нужно ли сейчас вообще сообщать)
+    modes = [
+        ("silent",
+         lambda: (setting("silent"), setting("silent_window"), setting("silent_override")),
+         silent_mode, "Режим silent включен.", "Режим silent выключен.",
+         lambda: True),
+        # Если мониторинг тревог выключен (/alerts off), про район не сообщаем.
+        ("second", lambda: setting("second"),
+         second_active, "Район 2 включен.", "Район 2 выключен.",
+         monitoring_enabled),
+    ]
+
+    # Запоминаем стартовое состояние: при запуске бота сообщений не будет.
+    last = {name: (values(), state()) for name, values, state, _, _, _ in modes}
+
+    while True:
+        await asyncio.sleep(30)
+        for name, values, state, text_on, text_off, notice_ok in modes:
+            value, active = values(), state()
+            old_value, old_active = last[name]
+            last[name] = (value, active)
+            if value == old_value and active != old_active and notice_ok():
+                await notify(text_on if active else text_off, silent=True)
 
 
 async def db_keepalive_loop():
@@ -1502,15 +1247,11 @@ HELP_TEXT = (
     "/del слово — удалить слово или исключение\n"
     "(слово с # в начале отключено: правка в таблице + /reload)\n\n"
     "/list — настройки и список слов\n\n"
-    "/alerts on | off — мониторинг воздушных тревог\n"
-    "/alerts 15 — пауза между запросами к alerts.in.ua в секундах (от 10 до 120)\n"
-    "/restart — перезапустить бота; /restart clear — деплой с очисткой кэша сборки\n\n"
+    "/alerts on | off — мониторинг воздушных тревог\n\n"
     "/silent on | off — тихий режим: отбои, жёлтые тревоги и слова с пометкой 🔕 приходят без звука\n"
     "(при заданном расписании действует до ближайшей границы расписания)\n"
     "/silent 23-6 — тихий режим только в эти часы (киевское время)\n"
-    "/silent weekend on | off — в выходные тихо круглосуточно (границы как у /2 weekend)\n"
-    "/silent read | noread — тихие сообщения сразу помечать прочитанными (или нет)\n"
-    "/silent 0 — отключить расписание (окно и выходные)\n\n"
+    "/silent 0 — отключить расписание\n\n"
     f"/2 on | off | weekend — второй район ({second_name()}): всегда / выключен / выключен на выходных ({weekend_text()})\n\n"
     "/now — статус тревог прямо сейчас (внеочередной запрос)\n\n"
     "/reload — перечитать данные из Supabase (после ручной правки таблиц)\n\n"
@@ -1595,9 +1336,8 @@ async def cmd_del(text):
 async def cmd_list():
     """/list — настройки и список слов (длинный список режется на части)."""
     header = (
-        f"⚙️ Настройки:\nalerts = {setting('alerts')} (опрос раз в {poll_interval()} с)\n"
+        f"⚙️ Настройки:\nalerts = {setting('alerts')}\n"
         f"silent = {silent_description()}\n"
-        f"тихие прочитанными = {'да' if setting('silent_read') == 'on' else 'нет'}\n"
         f"2 ({second_name()}) = {second_description()}\n\n"
         f"🔑 Ключевые слова ({len(KEYWORDS)}):\n"
     )
@@ -1634,28 +1374,11 @@ async def cmd_list():
 
 
 async def cmd_alerts(text):
-    """/alerts on|off — включить или выключить мониторинг тревог.
-    /alerts 15 — пауза между запросами к alerts.in.ua в секундах (от 10 до 120)."""
+    """/alerts on|off — включить или выключить мониторинг тревог."""
     global BOT_SETTINGS
     val = text[8:].strip().lower()
-
-    if val.isdigit():
-        seconds = int(val)
-        if not 10 <= seconds <= 120:
-            await reply("❌ Пауза между запросами: от 10 до 120 секунд (например, /alerts 15)")
-            return
-        if await asyncio.to_thread(db_set_setting, "alerts_interval", str(seconds)):
-            BOT_SETTINGS = {**BOT_SETTINGS, "alerts_interval": str(seconds)}
-            await reply(
-                f"⏱ Запросы к alerts.in.ua раз в {seconds} с "
-                f"({60 / seconds:.1f} в минуту, лимит сайта 12). Действует со следующего опроса."
-            )
-        else:
-            await reply("❌ Ошибка записи в БД")
-        return
-
     if val not in ("on", "off"):
-        await reply("❌ Используйте /alerts on, /alerts off или /alerts 15 (секунд между запросами)")
+        await reply("❌ Используйте /alerts on или /alerts off")
         return
     if await asyncio.to_thread(db_set_setting, "alerts", val):
         BOT_SETTINGS = {**BOT_SETTINGS, "alerts": val}
@@ -1666,112 +1389,43 @@ async def cmd_alerts(text):
         await reply("❌ Ошибка записи в БД")
 
 
-def render_api_post(path, body=None):
-    """Запрос к Render API для нашего сервиса (синхронный: вызывать через
-    asyncio.to_thread). Возвращает (код ответа, начало текста ответа)."""
-    resp = requests.post(
-        f"https://api.render.com/v1/services/{RENDER_SERVICE_ID}/{path}",
-        headers={"Authorization": f"Bearer {RENDER_API_KEY}", "Accept": "application/json"},
-        json=body,
-        timeout=15,
-    )
-    return resp.status_code, resp.text[:200]
-
-
-async def cmd_restart(text):
-    """/restart — перезапустить бота (Render API restart, без сборки).
-    /restart clear — Clear build cache & deploy: деплой с очисткой кэша сборки
-    (занимает несколько минут). Нужна переменная окружения RENDER_API_KEY."""
-    arg = text[8:].strip().lower()
-    if arg not in ("", "clear"):
-        await reply("❌ Используйте /restart или /restart clear")
-        return
-    if not RENDER_API_KEY:
-        await reply(
-            "❌ Нет ключа Render. Создайте ключ API в Render (Account Settings, API Keys) "
-            "и добавьте его в переменные окружения сервиса как RENDER_API_KEY."
-        )
-        return
-
-    if arg == "clear":
-        path, body = "deploys", {"clearCache": "clear"}
-        started = "🔄 Запускаю деплой с очисткой кэша сборки. Это несколько минут, бот перезапустится сам."
-    else:
-        path, body = "restart", None
-        started = "🔄 Перезапускаю бота. Вернётся через минуту-две."
-    # Сообщение уходит ДО запроса: после него Render выключит бота.
-    await reply(started)
-    try:
-        code, answer = await asyncio.to_thread(render_api_post, path, body)
-        if not 200 <= code < 300:
-            await reply(f"❌ Render ответил {code}: {answer}")
-    except Exception as e:
-        await reply(f"❌ Не удалось связаться с Render: {safe_error(e)}")
-
-
 async def cmd_silent(text):
-    """/silent on | off | 23-6 | weekend on | weekend off | 0 — тихий режим.
+    """/silent on | off | 23-6 | 0 — тихий режим.
 
     on / off без расписания: постоянно.
     on / off при заданном расписании: до ближайшей границы расписания, потом
     снова расписание.
-    23-6: задать расписание (окно).
-    weekend on|off: в выходные тихо круглосуточно (работает вместе с окном).
-    0: отключить расписание целиком (окно и выходные), режим остаётся как сейчас."""
+    23-6: задать расписание.   0: отключить расписание (режим остаётся как сейчас)."""
     global BOT_SETTINGS
     val = text[7:].strip().lower()
-    weekend_cmd = val.startswith("weekend")
-    weekend_arg = val[7:].strip() if weekend_cmd else ""
-    window = None if weekend_cmd or val in ("on", "off", "0", "read", "noread", "") else parse_silent_window(val)
+    window = None if val in ("on", "off", "0", "") else parse_silent_window(val)
 
     # Непонятный ввод (или команда без аргумента): показываем состояние и подсказку.
-    understood = (
-        (weekend_cmd and weekend_arg in ("on", "off"))
-        or val in ("on", "off", "0", "read", "noread")
-        or window is not None
-    )
-    if not understood:
+    if val not in ("on", "off", "0") and window is None:
         await reply(
             f"Тихий режим: {silent_description()}\n"
-            "Используйте /silent on, /silent off, /silent 23-6 (по расписанию), "
-            "/silent weekend on|off (выходные), /silent read|noread (тихие сразу прочитанными) "
+            "Используйте /silent on, /silent off, /silent 23-6 (по расписанию) "
             "или /silent 0 (отключить расписание)"
         )
         return
 
     current_window = parse_silent_window(silent_window_value())
-    has_schedule = current_window is not None or setting("silent_weekend") == "on"
 
     # Что записать в БД (порядок важен: пишется сверху вниз).
-    if val in ("read", "noread"):
-        updates = {"silent_read": "on" if val == "read" else "off"}
-    elif weekend_cmd:
-        if weekend_arg == "on":
-            # Изменение расписания сбрасывает ручное переключение.
-            updates = {"silent_override": "none", "silent_weekend": "on"}
-        elif current_window is None:
-            # Расписания не останется: возвращаем обычный режим со звуком.
-            updates = {"silent": "off", "silent_weekend": "off"}
-        else:
-            updates = {"silent_override": "none", "silent_weekend": "off"}
-    elif val == "0":
-        if not has_schedule:
+    if val == "0":
+        if current_window is None:
             await reply(f"Расписание тихого режима не задано.\nТихий режим: {silent_description()}")
             return
         # Расписание снимаем, текущий режим остаётся постоянным.
-        updates = {
-            "silent": "on" if silent_mode() else "off",
-            "silent_window": "off",
-            "silent_weekend": "off",
-        }
+        updates = {"silent": "on" if silent_mode() else "off", "silent_window": "off"}
     elif val in ("on", "off"):
-        if not has_schedule:
+        if current_window is None:
             updates = {"silent": val}
         else:
-            until = next_silent_boundary()
+            until = next_silent_boundary(current_window)
             updates = {"silent_override": f"{val}|{until.strftime('%Y-%m-%dT%H:%M')}"}
     else:
-        # Новое окно сбрасывает ручное переключение.
+        # Новое расписание сбрасывает ручное переключение.
         updates = {"silent_override": "none", "silent_window": format_window(window)}
 
     for key, value in updates.items():
@@ -1780,29 +1434,14 @@ async def cmd_silent(text):
             return
         BOT_SETTINGS = {**BOT_SETTINGS, key: value}
 
-    state = "без звука" if silent_mode() else "со звуком"
-    if val == "read":
+    if val == "0":
+        state = "включён" if setting("silent") == "on" else "выключен"
         await reply(
-            "👁 Тихие сообщения будут сразу помечаться прочитанными.\n"
-            "Непрочитанное в чате значит «важное» (со звуком)."
-        )
-    elif val == "noread":
-        await reply("👁 Тихие сообщения остаются непрочитанными, как обычные.")
-    elif weekend_cmd:
-        if weekend_arg == "on":
-            await reply(
-                f"📅 Выходные: тихо круглосуточно ({weekend_text()}, киевское время).\n"
-                f"Сейчас приходит {state}."
-            )
-        else:
-            await reply(f"📅 Тихий режим в выходные выключен.\nСейчас приходит {state}.")
-    elif val == "0":
-        await reply(
-            "⏹ Расписание тихого режима отключено (окно и выходные).\n"
-            f"Сейчас приходит {state} и остаётся так до /silent on|off."
+            "⏹ Расписание тихого режима отключено.\n"
+            f"Тихий режим сейчас {state} и остаётся так до /silent on|off."
         )
     elif val in ("on", "off"):
-        if not has_schedule:
+        if current_window is None:
             if val == "on":
                 await reply(
                     "🔕 Тихий режим включён.\n"
@@ -1812,12 +1451,13 @@ async def cmd_silent(text):
                 await reply("🔔 Тихий режим выключен. Всё приходит со звуком.")
         else:
             what = "включён" if val == "on" else "выключен"
-            until_text = until.strftime("%H:%M") if until.date() == kyiv_now().date() else until.strftime("%d.%m %H:%M")
             await reply(
                 f"{'🔕' if val == 'on' else '🔔'} Тихий режим {what} вручную "
-                f"до {until_text}, дальше снова по расписанию."
+                f"до {until.strftime('%H:%M')}, дальше снова по расписанию "
+                f"{format_window(current_window)}."
             )
     else:
+        state = "без звука" if silent_mode() else "со звуком"
         await reply(
             f"🕐 Тихий режим по расписанию: {format_window(window)} (киевское время).\n"
             f"Сейчас приходит {state}."
@@ -1874,9 +1514,9 @@ async def cmd_now():
         return
     try:
         register_api_request()
-        active = list(await ALERTS_CLIENT.get_active_alerts(use_cache=False))
+        active = list(await ALERTS_CLIENT.get_active_alerts())
         ALERTS_LAST_OK = time.time()
-        await reply(format_status(compute_current_status(match_alerts(active))))
+        await reply(format_status(compute_current_status(active)))
     except Exception as e:
         print(f"/now err: {e}", flush=True)
         await reply(f"❌ Не удалось получить статус: {e}")
@@ -1931,8 +1571,6 @@ async def handle_my_commands(event):
         await cmd_list()
     elif text.startswith("/alerts "):
         await cmd_alerts(text)
-    elif text == "/restart" or text.startswith("/restart "):
-        await cmd_restart(text)
     elif text == "/silent" or text.startswith("/silent "):
         await cmd_silent(text)
     elif text == "/2" or text.startswith("/2 "):
@@ -1994,16 +1632,6 @@ async def handle_new_message(event):
 # 13. ЗАПУСК
 # ============================================================
 
-async def log_outbound_ip():
-    """Пишет в журнал исходящий IP сервиса (его видит alerts.in.ua; лимит запросов
-    считается по нему). Узнаём его через api.ipify.org. Ошибки только в журнал."""
-    try:
-        ip = await asyncio.to_thread(lambda: requests.get("https://api.ipify.org", timeout=5).text.strip())
-        print(f"Исходящий IP: {ip}", flush=True)
-    except Exception as e:
-        print(f"Исходящий IP определить не удалось: {safe_error(e)}", flush=True)
-
-
 async def start_telethon():
     """Главная асинхронная функция: подключается к Telegram, запускает
     фоновые циклы и держит соединение."""
@@ -2020,7 +1648,6 @@ async def start_telethon():
             f"Настройки: {BOT_SETTINGS} | Ключевые слова из БД ({len(KEYWORDS)} шт.)",
             flush=True
         )
-        asyncio.create_task(log_outbound_ip())      # какой IP видит alerts.in.ua
         if USING_FALLBACK:
             print("ВНИМАНИЕ: БД недоступна при запуске, работаем на запасном списке слов "
                   "(DEFAULT_KEYWORDS). Раз в 5 минут пробуем подключиться снова.", flush=True)
@@ -2034,31 +1661,15 @@ async def start_telethon():
         asyncio.create_task(heartbeat_loop())       # пульс и проверка здоровья
         asyncio.create_task(alerts_monitoring_loop())   # опрос тревог
         asyncio.create_task(db_keepalive_loop())    # суточный запрос к БД
+        asyncio.create_task(schedule_notice_loop()) # сообщения о режимах по времени
 
         # Остаёмся подключёнными, пока клиент не отключится.
         await client.run_until_disconnected()
-        # Сюда попадаем, только если клиент Telegram отключился: дальше
-        # программа закончится сама, а Render запустит её заново.
-        print("Telethon отключился, программа завершается.", flush=True)
     except Exception as e:
         print(f"Telethon err: {e}", flush=True)
 
 
-def on_stop_signal(signum, frame):
-    """Render перед остановкой или перезапуском шлёт сигнал SIGTERM. Пишем это
-    в журнал и завершаемся как обычно: возвращаем сигналу стандартное
-    поведение и отправляем его себе ещё раз."""
-    try:
-        print(f"Получен сигнал остановки ({signal.Signals(signum).name}): "
-              "бот выключен снаружи (перезапуск или остановка от Render).", flush=True)
-    except Exception:
-        pass    # запись в журнал не должна мешать выключению
-    signal.signal(signum, signal.SIG_DFL)
-    os.kill(os.getpid(), signum)
-
-
 if __name__ == "__main__":
-    signal.signal(signal.SIGTERM, on_stop_signal)   # причина остановки в журнал
     # Flask в отдельном потоке (daemon: закроется вместе с программой),
     # чтобы веб-сервер и Telegram-клиент работали одновременно.
     threading.Thread(target=run_flask, daemon=True).start()
