@@ -2,10 +2,12 @@
 ТРЕФИ — Telegram-бот: следит за каналами и воздушными тревогами.
 
 ======================================================================
-ВЕРСИЯ 6.04 (20261219)
+ВЕРСИЯ 6.05 (20261219)
 ======================================================================
-В этой версии: в пульсе появляется «cron-job.org», если запросов GET / (пинг
-сайта cron-job.org) не было дольше 12 минут.
+В этой версии: если сообщение о тревоге не ушло в Telegram, статус не считается
+сообщённым и отправка повторяется (опрос раз в N секунд, вебхук при повторе пуша);
+в журнал пишется «Отправлено (вебхук/опрос)» и когда второй источник подтвердил
+уже сообщённое: так видно, кто быстрее.
 
 ======================================================================
 ЧТО ДЕЛАЕТ БОТ
@@ -229,7 +231,7 @@ def run_flask():
 # 3. ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ И КОНСТАНТЫ
 # ============================================================
 # Версия бота (то же число в шапке файла, в строке «ВЕРСИЯ»).
-VERSION = "6.04 (20261219)"
+VERSION = "6.05 (20261219)"
 
 # Переменные окружения задаются на Render (Environment). В коде их менять
 # не нужно.
@@ -582,6 +584,7 @@ ALERTS_FIRST_POLL_DONE = None   # событие «первый опрос вы�
 ANNOUNCED = {d["key"]: None for d in WATCHED_DISTRICTS}   # о каком статусе районов УЖЕ сообщили в канал
                                 # (общее для опроса и вебхука: одно и то же дважды не шлём)
 POLL_SEEN = {d["key"]: None for d in WATCHED_DISTRICTS}   # что показал прошлый опрос alerts.in.ua
+_UNSEEN = object()              # метка в POLL_SEEN: «пусть ближайший опрос заново решит, о чём сообщить»
 ALERT_LOCK = None               # asyncio.Lock: опрос и вебхук не решают одновременно (создаётся в цикле тревог)
 MAIN_LOOP = None                # главный цикл asyncio: сюда Flask передаёт пуши вебхука
 HOOK_EVENTS = deque()           # итоги пушей за 2 часа: (время, вид, задержка с)
@@ -1090,7 +1093,8 @@ async def notify(text, silent=False, chat_id=None):
     """Асинхронная обёртка над send_telegram_alert.
 
     Отправка идёт в отдельном потоке: если у Telegram проблемы с сетью,
-    ожидание до 10 секунд не замораживает остальной бот.
+    ожидание до 10 секунд не замораживает остальной бот. Возвращает True,
+    если сообщение ушло (для тревог: иначе статус не запоминается и отправка повторится).
     В общем чате запоминаем номер последнего сообщения со звуком, а тихие при
     /silent read сразу помечаем прочитанными (см. mark_read_if_safe)."""
     global LAST_LOUD_ID
@@ -1100,6 +1104,7 @@ async def notify(text, silent=False, chat_id=None):
             LAST_LOUD_ID = message_id
         elif setting("silent_read") == "on":
             await mark_read_if_safe(message_id)
+    return bool(message_id)         # True — сообщение ушло в Telegram
 
 
 # ============================================================
@@ -1334,8 +1339,21 @@ async def apply_poll_result(current, found):
     async with ALERT_LOCK:
         own = {k: v for k, v in current.items() if v != POLL_SEEN.get(k)}
         changes = {k: v for k, v in own.items() if v != ANNOUNCED.get(k)}
+        for k, v in own.items():
+            if k not in changes:
+                name = next(d["name"] for d in WATCHED_DISTRICTS if d["key"] == k)
+                print(f"Опрос: {name} -> {STATUS_TEXT.get(v, v)}, об этом уже сообщено раньше", flush=True)
+        sent_all = True
         for text, silent in build_alert_messages(changes, found, ANNOUNCED):
-            await notify(text, silent=silent)
+            if await notify(text, silent=silent):
+                print(f"Отправлено (опрос): {text.splitlines()[0][:100]}", flush=True)
+            else:
+                sent_all = False
+        if not sent_all:
+            # Не ушло в Telegram: ничего не запоминаем, следующий опрос повторит
+            # (если часть сообщений всё же ушла, они повторятся: лучше дубль, чем потеря).
+            print("Опрос: отправка в Telegram не удалась, повторим при следующем опросе", flush=True)
+            return
         ANNOUNCED.update(changes)
         POLL_SEEN.update(current)
         # Район, который сейчас не отслеживается (/2 off, выходные при /2 weekend),
@@ -1542,11 +1560,21 @@ async def handle_webhook_event(data):
 
     async with ALERT_LOCK:
         if state == ANNOUNCED.get(key):
+            print(f"Webhook {district['name']}: этот статус уже сообщён раньше", flush=True)
             return                      # об этом статусе уже сообщили (от любого источника)
         # Время события берём из пуша (для новой тревоги); угроз пуш не даёт.
         found = {key: {"started_at": created}} if state is not None else {}
+        sent_all = True
         for text, silent in build_alert_messages({key: state}, found, ANNOUNCED):
-            await notify(text, silent=silent)
+            if await notify(text, silent=silent):
+                print(f"Отправлено (вебхук): {text.splitlines()[0][:100]}", flush=True)
+            else:
+                sent_all = False
+        if not sent_all:
+            # Не ушло в Telegram: статус не запоминаем; ближайший опрос заново решит
+            # (метка _UNSEEN), а ошибка 500 позволяет ukrainealarm повторить пуш.
+            POLL_SEEN[key] = _UNSEEN
+            raise RuntimeError("сообщение не ушло в Telegram")
         ANNOUNCED[key] = state
     shown = {d["key"]: ANNOUNCED[d["key"]] for d in active_districts()}
     if shown != PULSE_LEVELS:
