@@ -2,12 +2,13 @@
 ТРЕФИ — Telegram-бот: следит за каналами и воздушными тревогами.
 
 ======================================================================
-ВЕРСИЯ 5.18 (20261218)
+ВЕРСИЯ 6.0 (20261218)
 ======================================================================
-В этой версии: отчёт по запросам к alerts.in.ua (раз в час в журнал и по команде
-/report); все команды и ответы бота пишутся в журнал; неизвестная команда даёт
-ошибку; /alerts без параметра показывает состояние; /restart всегда с очисткой
-кэша сборки; в пульсе «429×N» считается за последние 10 минут.
+В этой версии: приём вебхука ukrainealarm.com (быстрые пуши о тревогах и отбоях по
+Киеву и Фастовскому району, цвет красный/жёлтый, подпись RSA SHA-256 проверяется);
+команда /webhook log|on|off (по умолчанию log: пуши только пишутся в журнал, в канал
+не идут); опрос alerts.in.ua остаётся страховкой; об одном и том же статусе района
+в канал сообщается один раз, неважно от какого источника.
 
 ======================================================================
 ЧТО ДЕЛАЕТ БОТ
@@ -65,6 +66,15 @@
    ответов каждого вида, время ответа, самая долгая пауза без успешного ответа,
    время каждого 429 и исходящий IP. Каждая команда и первая строка ответа на
    неё тоже пишутся в журнал.
+9. ВЕБХУК ukrainealarm.com. Адрес приёма: /webhook/ukrainealarm (подписка делается
+   один раз в swagger api.ukrainealarm.com: POST /api/v3/webhook, поле webHookUrl).
+   Подпись каждого пуша проверяется публичным ключом из переменной окружения
+   WEBHOOK_PUBLIC_KEY_PEM. Режим /webhook: log (по умолчанию) — пуши только в
+   журнал; on — пуш сразу превращается в сообщение (цвет и время события из
+   пуша); off — пуши игнорируются. Опрос alerts.in.ua работает как раньше. Бот
+   помнит, о каком статусе района уже сообщил, и не повторяет его, даже если
+   тот же статус пришёл от второго источника; отстающий источник ложного
+   «Отбоя» не даёт (каждый источник сравнивается со своим прошлым ответом).
 
 ======================================================================
 ГДЕ ЧТО ХРАНИТСЯ
@@ -116,6 +126,8 @@ SQL для создания таблиц (выполняется один раз
     /alerts 15          пауза между запросами к alerts.in.ua в секундах (10-120)
     /restart            деплой с очисткой кэша сборки (Clear build cache & deploy)
     /report             отчёт по запросам к alerts.in.ua за последний час
+    /webhook            состояние вебхука ukrainealarm.com
+    /webhook log|on|off log — пуши только в журнал, on — пуши идут в канал, off — игнорировать
     /silent on|off      тихий режим (при расписании: до ближайшей границы расписания)
     /silent 23-6        тихий режим только в эти часы (расписание)
     /silent weekend on|off   в выходные тихо круглосуточно (как в /2 weekend)
@@ -150,6 +162,8 @@ SQL для создания таблиц (выполняется один раз
 # ============================================================
 
 import asyncio                              # асинхронная работа: все циклы бота
+import base64                               # подпись вебхука приходит в Base64
+import json                                 # разбор тела вебхука
 import os                                   # чтение переменных окружения
 import re                                   # разбор времени в /silent 23-6
 import signal                                # сигнал остановки от Render (SIGTERM)
@@ -158,7 +172,7 @@ import threading                            # поток для Flask и бло�
 from collections import deque               # очередь времён запросов к API тревог
 from datetime import datetime, timezone, timedelta   # работа со временем
 
-from flask import Flask                     # веб-сервер для Render
+from flask import Flask, request            # веб-сервер для Render (и приём вебхука)
 from telethon import TelegramClient, events # клиент Telegram (ваш аккаунт)
 from telethon.sessions import StringSession # сохранённый вход без телефона
 from telethon.tl.functions.messages import GetPeerDialogsRequest   # сколько прочитано в чате
@@ -166,6 +180,15 @@ from telethon.tl.types import InputDialogPeer
 import requests                             # запросы к Bot API Telegram
 from alerts_in_ua import AsyncClient as AlertsClient   # API воздушных тревог
 from supabase import create_client, Client  # база данных Supabase
+try:
+    # Проверка подписи вебхука. Если библиотеки нет (не добавлена в requirements.txt),
+    # бот работает как раньше, а вебхук отвечает ошибкой.
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding
+    from cryptography.exceptions import InvalidSignature
+    CRYPTO_OK = True
+except Exception:
+    CRYPTO_OK = False
 
 
 # ============================================================
@@ -194,7 +217,7 @@ def run_flask():
 # 3. ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ И КОНСТАНТЫ
 # ============================================================
 # Версия бота (то же число в шапке файла, в строке «ВЕРСИЯ»).
-VERSION = "5.18 (20261218)"
+VERSION = "5.19 (20261218)"
 
 # Переменные окружения задаются на Render (Environment). В коде их менять
 # не нужно.
@@ -206,6 +229,9 @@ MY_TELEGRAM_ID = int(os.environ.get("MY_TELEGRAM_ID"))  # ID общего чат
 SESSION_STRING = os.environ.get("SESSION_STRING")   # вход вашего аккаунта
 ALERTS_API_TOKEN = os.environ.get("ALERTS_API_TOKEN")   # токен alerts.in.ua
 RENDER_API_KEY = os.environ.get("RENDER_API_KEY")       # ключ API Render (для /restart), необязательный
+# Публичный ключ ukrainealarm.com для проверки подписи вебхука (файл webhook-public.pem
+# целиком, со строками BEGIN и END). Необязательный: без него пуши отклоняются.
+WEBHOOK_PUBLIC_KEY_PEM = os.environ.get("WEBHOOK_PUBLIC_KEY_PEM", "")
 RENDER_SERVICE_ID = os.environ.get("RENDER_SERVICE_ID", "srv-dbaspku7bikc73ar3kbg")   # номер сервиса в Render
 
 # SUPABASE_KEY — секретный ключ (service_role / secret). Он обходит RLS и
@@ -320,6 +346,8 @@ WATCHED_DISTRICTS = _build_districts(REGIONS)
 #           выключение (/silent on|off) при заданном расписании: действует
 #           до ближайшей границы расписания (указана киевским временем),
 #           потом снова управляет расписание.
+#   webhook: log | on | off — вебхук ukrainealarm.com: log — пуши только пишутся в
+#           журнал, on — пуши превращаются в сообщения, off — игнорируются (/webhook).
 #   second: on | off | weekend — мониторинг ВТОРОГО района из REGIONS
 #           (weekend = на выходных НЕ отслеживается, в остальное время
 #           отслеживается; границы выходных: WEEKEND_START и WEEKEND_END).
@@ -332,6 +360,7 @@ DEFAULT_SETTINGS = {
     "alerts_interval": "15",
     "silent_override": "none",
     "second": "on",
+    "webhook": "log",
 }
 
 # Лимит запросов к API тревог в минуту (нужен только команде /now:
@@ -537,6 +566,14 @@ ALERTS_EVENTS = deque()         # итоги запросов к alerts.in.ua з
 START_TIME = time.time()        # когда запущен бот (для отчёта)
 API_REQUEST_TIMES = deque()     # времена запросов к API за последнюю минуту (для лимита)
 ALERTS_FIRST_POLL_DONE = None   # событие «первый опрос выполнен» (создаётся при запуске)
+ANNOUNCED = {d["key"]: None for d in WATCHED_DISTRICTS}   # о каком статусе районов УЖЕ сообщили в канал
+                                # (общее для опроса и вебхука: одно и то же дважды не шлём)
+POLL_SEEN = {d["key"]: None for d in WATCHED_DISTRICTS}   # что показал прошлый опрос alerts.in.ua
+ALERT_LOCK = None               # asyncio.Lock: опрос и вебхук не решают одновременно (создаётся в цикле тревог)
+MAIN_LOOP = None                # главный цикл asyncio: сюда Flask передаёт пуши вебхука
+HOOK_EVENTS = deque()           # итоги пушей за 2 часа: (время, вид, задержка с)
+                                # вид: "ours" | "other" | "badsig" | "dup" | "bad"
+HOOK_SEEN_SIGS = {}             # подписи недавних пушей (защита от повторной доставки)
 
 # --- Пульс ---
 HEARTBEAT_MESSAGE_ID = None     # ID закреплённого сообщения (None — ещё не создано)
@@ -943,6 +980,19 @@ def build_report(window, ip):
     if len(n429) > 40:
         times429 += f" ... (всего {len(n429)})"
 
+    # Вебхук ukrainealarm.com: сколько пушей пришло и с какой задержкой от времени события.
+    hook = [e for e in list(HOOK_EVENTS) if e[0] >= now - window]
+    ours = [e for e in hook if e[1] == "ours"]
+    delays = [e[2] for e in ours if e[2] is not None]
+    hook_delay = f"{sum(delays) / len(delays):.1f}/{max(delays):.1f}" if delays else "нет данных"
+    last_hook = clock(max(e[0] for e in hook)) if hook else "не было"
+    hook_line = (
+        f"Вебхук ({setting('webhook')}): пушей {len(hook)}, по нашим районам {len(ours)}, "
+        f"подпись не прошла {sum(1 for e in hook if e[1] == 'badsig')}, "
+        f"повторов {sum(1 for e in hook if e[1] == 'dup')}; "
+        f"задержка (ср/макс) {hook_delay} с; последний пуш {last_hook}"
+    )
+
     return (
         f"📊 Отчёт за {span / 60:.0f} мин (версия {VERSION})\n"
         f"Опрос раз в {poll_interval()} с. Запросов: {len(ev)} "
@@ -951,6 +1001,7 @@ def build_report(window, ip):
         f"Время ответа: среднее {avg:.1f} с, максимум {mx:.1f} с\n"
         f"Без успешного ответа: дольше всего {gap_text}, неудач подряд {best}\n"
         f"429 в: {times429}\n"
+        f"{hook_line}\n"
         f"Исходящий IP: {ip}"
     )
 
@@ -1042,7 +1093,7 @@ async def notify(text, silent=False, chat_id=None):
 # 8. МОНИТОРИНГ ВОЗДУШНЫХ ТРЕВОГ
 # ============================================================
 # Как это работает:
-#   1. Раз в 12 секунд ОДИН запрос к API: он возвращает все активные
+#   1. Раз в N секунд (/alerts N) ОДИН запрос к API: он возвращает все активные
 #      тревоги по стране.
 #   2. Из них выбираем наши районы (WATCHED_DISTRICTS) и получаем статус
 #      каждого: None (отбой), "yellow", "red" или "unknown" (тревога есть,
@@ -1142,7 +1193,11 @@ def _to_utc(value):
         if not value:
             return None
         if isinstance(value, str):
-            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            value = value.replace("Z", "+00:00")
+            # Доли секунды приводим ровно к 6 знакам: старые версии Python
+            # понимают только 3 или 6 («...31.55272Z» у ukrainealarm не прочиталось бы).
+            value = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6], value)
+            value = datetime.fromisoformat(value)
         if value.tzinfo is None:
             value = value.replace(tzinfo=timezone.utc)
         return value.astimezone(timezone.utc)
@@ -1257,11 +1312,38 @@ def build_alert_messages(changes, found, last_status):
     return messages
 
 
+async def apply_poll_result(current, found):
+    """Итог опроса alerts.in.ua: сообщает в канал только то, что изменилось по
+    версии ЭТОГО источника (сравнение с его прошлым ответом) и о чём ещё не
+    сообщали (сравнение с ANNOUNCED). Так отстающий опрос не даёт ложного «Отбоя»
+    после тревоги, о которой уже сообщил вебхук, а второй источник не повторяет
+    уже отправленное. Работает под общим замком с обработчиком вебхука."""
+    async with ALERT_LOCK:
+        own = {k: v for k, v in current.items() if v != POLL_SEEN.get(k)}
+        changes = {k: v for k, v in own.items() if v != ANNOUNCED.get(k)}
+        for text, silent in build_alert_messages(changes, found, ANNOUNCED):
+            await notify(text, silent=silent)
+        ANNOUNCED.update(changes)
+        POLL_SEEN.update(current)
+        # Район, который сейчас не отслеживается (/2 off, выходные при /2 weekend),
+        # «забываем»: при включении он начнёт с чистого листа. Активная тревога
+        # тогда даст сообщение, а устаревшего «Отбой» не будет.
+        for key in ANNOUNCED:
+            if key not in current:
+                ANNOUNCED[key] = None
+                POLL_SEEN[key] = None
+
+
 async def alerts_monitoring_loop():
     """Бесконечный цикл опроса API тревог (запускается при старте бота)."""
     global ALERTS_LAST_OK
     global ALERTS_CLIENT
     global PULSE_LEVELS
+    global ALERT_LOCK, MAIN_LOOP
+
+    # Замок и главный цикл нужны и вебхуку (он работает в потоке Flask).
+    ALERT_LOCK = asyncio.Lock()
+    MAIN_LOOP = asyncio.get_running_loop()
 
     if not ALERTS_API_TOKEN:
         print("ALERTS_API_TOKEN не задан, мониторинг тревог отключен.", flush=True)
@@ -1269,9 +1351,6 @@ async def alerts_monitoring_loop():
 
     alerts_client = AlertsClient(token=ALERTS_API_TOKEN)
     ALERTS_CLIENT = alerts_client           # его же использует команда /now
-
-    # Статусы, о которых мы уже сообщили. С ними сравниваем каждый опрос.
-    last_status = {d["key"]: None for d in WATCHED_DISTRICTS}
 
     while True:
         # Настройка берётся из памяти (её меняют /alerts и /reload).
@@ -1299,25 +1378,16 @@ async def alerts_monitoring_loop():
             found = match_alerts(active_alerts)
             current = compute_current_status(found)
 
-            # 1. Сообщения только по тем районам, где статус изменился.
-            changes = {k: v for k, v in current.items() if v != last_status[k]}
-            for text, silent in build_alert_messages(changes, found, last_status):
-                await notify(text, silent=silent)
+            # 1. Сообщения только о том, что изменилось и о чём ещё не сообщали.
+            await apply_poll_result(current, found)
 
-            # 2. Пульс показывает статус каждого района отдельным значком,
-            #    поэтому любое изменение сразу обновляет пульс.
-            if current != PULSE_LEVELS:
-                PULSE_LEVELS = dict(current)
+            # 2. Пульс показывает статус каждого района отдельным значком (тот,
+            #    о котором сообщили, от любого источника), поэтому любое
+            #    изменение сразу обновляет пульс.
+            shown = {k: ANNOUNCED[k] for k in current}
+            if shown != PULSE_LEVELS:
+                PULSE_LEVELS = shown
                 await asyncio.to_thread(update_heartbeat, LAST_HEALTH_PROBLEMS)
-
-            last_status.update(current)
-
-            # Район, который сейчас не отслеживается (/2 off, выходные при /2 weekend),
-            # «забываем»: при включении он начнёт с чистого листа. Активная тревога
-            # тогда даст сообщение, а устаревшего «Отбой» не будет.
-            for key in last_status:
-                if key not in current:
-                    last_status[key] = None
 
             # Первый опрос выполнен: пульс при запуске может отправляться.
             if ALERTS_FIRST_POLL_DONE is not None:
@@ -1330,6 +1400,176 @@ async def alerts_monitoring_loop():
         # use_cache=False: ровно один запрос за опрос (с кэшем библиотека при
         # изменении данных и при ошибке делает второй запрос).
         await asyncio.sleep(poll_interval())     # пауза между опросами (/alerts 15)
+
+
+# ============================================================
+# 8а. ВЕБХУК ukrainealarm.com (быстрые пуши о тревогах и отбоях)
+# ============================================================
+# ukrainealarm.com сам присылает POST на /webhook/ukrainealarm, когда в любом
+# регионе страны меняется тревога. В теле: status (Activate/DEACTIVATE...),
+# regionId, alarmType (нужна AIR), createdAt и activeAlertLevels — список ВСЕХ
+# активных уровней региона после события (красный/жёлтый). Состояние района
+# определяется только по этому списку: есть Red — красная, иначе есть Yellow —
+# жёлтая, список пуст — отбой. Пуши по другим регионам игнорируются.
+# Режимы (/webhook): log — только запись в журнал, on — сообщения в канал,
+# off — игнорировать. Подпись проверяется по WEBHOOK_PUBLIC_KEY_PEM.
+
+def _load_webhook_key():
+    """Читает публичный ключ из WEBHOOK_PUBLIC_KEY_PEM. None, если ключа нет или он не читается."""
+    pem = WEBHOOK_PUBLIC_KEY_PEM.strip().strip('"').replace("\\n", "\n")
+    if not pem:
+        print("Webhook: WEBHOOK_PUBLIC_KEY_PEM не задан, пуши будут отклоняться.", flush=True)
+        return None
+    if not CRYPTO_OK:
+        print("Webhook: библиотека cryptography не установлена (добавьте её в requirements.txt).", flush=True)
+        return None
+    try:
+        key = serialization.load_pem_public_key(pem.encode())
+        print("Webhook: публичный ключ загружен.", flush=True)
+        return key
+    except Exception as e:
+        print(f"Webhook: ключ не прочитан: {type(e).__name__}: {e}", flush=True)
+        return None
+
+
+WEBHOOK_KEY = _load_webhook_key()
+
+
+def note_hook(kind, delay):
+    """Записывает итог пуша для отчёта: kind — "ours" | "other" | "badsig" | "dup" | "bad";
+    delay — секунд от времени события (createdAt) до получения, или None."""
+    now = time.time()
+    HOOK_EVENTS.append((now, kind, delay))
+    border = now - 7200
+    while HOOK_EVENTS and HOOK_EVENTS[0][0] < border:
+        try:
+            HOOK_EVENTS.popleft()
+        except IndexError:
+            break
+
+
+def verify_webhook(headers, raw_body):
+    """Проверяет подпись пуша: RSA SHA-256 по строке «время.тело» (тело без изменений),
+    время не старше 5 минут. Возвращает (True, "") или (False, причина)."""
+    if WEBHOOK_KEY is None:
+        return False, "нет ключа"
+    sig = headers.get("X-Webhook-Signature")
+    stamp = headers.get("X-Webhook-Timestamp")
+    alg = (headers.get("X-Webhook-Signature-Alg") or "").lower()
+    if not sig or not stamp:
+        return False, "нет заголовков подписи"
+    if alg and alg != "rsa-sha256":
+        return False, f"алгоритм {alg}"
+    try:
+        age = abs(time.time() - int(stamp))
+    except ValueError:
+        return False, "время в заголовке непонятно"
+    if age > 300:
+        return False, f"пуш старше 5 минут ({age:.0f} с)"
+    try:
+        WEBHOOK_KEY.verify(
+            base64.b64decode(sig), stamp.encode() + b"." + raw_body,
+            padding.PKCS1v15(), hashes.SHA256(),
+        )
+    except InvalidSignature:
+        return False, "подпись не совпала"
+    except Exception as e:
+        return False, f"ошибка проверки: {type(e).__name__}"
+    return True, ""
+
+
+def hook_state(levels):
+    """Статус района по списку activeAlertLevels из пуша: "red", "yellow",
+    "unknown" (уровень есть, цвет непонятен) или None (список пуст, отбой)."""
+    names = [str(l.get("alertLevel") or "").lower() for l in levels if isinstance(l, dict)]
+    if "red" in names:
+        return "red"
+    if "yellow" in names:
+        return "yellow"
+    return "unknown" if names else None
+
+
+async def handle_webhook_event(data):
+    """Обрабатывает один подписанный пуш (работает в главном цикле asyncio)."""
+    global PULSE_LEVELS
+    mode = setting("webhook")
+    if mode == "off":
+        return
+    try:
+        region = int(data.get("regionId"))
+    except Exception:
+        note_hook("bad", None)
+        print(f"Webhook: непонятный regionId в пуше: {str(data)[:200]}", flush=True)
+        return
+    district = next((d for d in WATCHED_DISTRICTS if d["uid"] == region), None)
+    if district is None:
+        note_hook("other", None)        # чужие регионы приходят постоянно: в журнал не пишем
+        return
+
+    levels = data.get("activeAlertLevels") or []
+    state = hook_state(levels)
+    alarm_type = str(data.get("alarmType") or "").upper()
+    created = _to_utc(data.get("createdAt"))
+    delay = (time.time() - created.timestamp()) if created else None
+    note_hook("ours", delay)
+    listed = [str(l.get("alertLevel")) for l in levels if isinstance(l, dict)]
+    print(
+        f"Webhook {district['name']}: {data.get('status')} {alarm_type} "
+        f"{data.get('alertLevel')} -> {STATUS_TEXT.get(state, state)}; "
+        f"активных уровней: {listed}; "
+        f"задержка {'?' if delay is None else f'{delay:.1f}'} с; режим {mode}",
+        flush=True,
+    )
+
+    if mode != "on" or alarm_type != "AIR" or setting("alerts") == "off":
+        return
+    key = district["key"]
+    if key not in {d["key"] for d in active_districts()}:
+        return                          # район сейчас не отслеживается (/2)
+
+    async with ALERT_LOCK:
+        if state == ANNOUNCED.get(key):
+            return                      # об этом статусе уже сообщили (от любого источника)
+        # Время события берём из пуша (для новой тревоги); угроз пуш не даёт.
+        found = {key: {"started_at": created}} if state is not None else {}
+        for text, silent in build_alert_messages({key: state}, found, ANNOUNCED):
+            await notify(text, silent=silent)
+        ANNOUNCED[key] = state
+    shown = {d["key"]: ANNOUNCED[d["key"]] for d in active_districts()}
+    if shown != PULSE_LEVELS:
+        PULSE_LEVELS = shown
+        await asyncio.to_thread(update_heartbeat, LAST_HEALTH_PROBLEMS)
+
+
+@app.route("/webhook/ukrainealarm", methods=["POST"])
+def webhook_ukrainealarm():
+    """Приём пушей ukrainealarm.com. Выполняется в потоке Flask: само решение
+    передаётся в главный цикл asyncio. 200 — принято, 401 — подпись не прошла,
+    5xx — не смогли обработать."""
+    raw = request.get_data()            # тело как пришло: подпись считается именно по нему
+    ok, why = verify_webhook(request.headers, raw)
+    if not ok:
+        note_hook("badsig", None)
+        print(f"Webhook: пуш отклонён ({why})", flush=True)
+        return "bad signature", 401
+    sig = request.headers.get("X-Webhook-Signature")
+    now = time.time()
+    for old in [k for k, t in list(HOOK_SEEN_SIGS.items()) if now - t > 600]:
+        HOOK_SEEN_SIGS.pop(old, None)
+    if sig in HOOK_SEEN_SIGS:
+        note_hook("dup", None)          # повторная доставка того же пуша
+        return "OK", 200
+    if MAIN_LOOP is None or ALERT_LOCK is None:
+        return "starting", 503          # бот ещё запускается
+    try:
+        data = json.loads(raw)
+        for event in (data if isinstance(data, list) else [data]):
+            asyncio.run_coroutine_threadsafe(handle_webhook_event(event), MAIN_LOOP).result(timeout=20)
+    except Exception as e:
+        print(f"Webhook: ошибка обработки: {type(e).__name__}: {e}", flush=True)
+        return "error", 500
+    HOOK_SEEN_SIGS[sig] = time.time()
+    return "OK", 200
 
 
 # ============================================================
@@ -1617,7 +1857,8 @@ HELP_TEXT = (
     "/alerts on | off — мониторинг воздушных тревог\n"
     "/alerts 15 — пауза между запросами к alerts.in.ua в секундах (от 10 до 120)\n"
     "/restart — деплой с очисткой кэша сборки (бот перезапустится сам)\n"
-    "/report — отчёт по запросам к alerts.in.ua за последний час\n\n"
+    "/report — отчёт по запросам к alerts.in.ua за последний час\n"
+    "/webhook — состояние вебхука ukrainealarm.com; /webhook log | on | off\n\n"
     "/silent on | off — тихий режим: отбои, жёлтые тревоги и слова с пометкой 🔕 приходят без звука\n"
     "(при заданном расписании действует до ближайшей границы расписания)\n"
     "/silent 23-6 — тихий режим только в эти часы (киевское время)\n"
@@ -2005,6 +2246,30 @@ async def cmd_now():
         await reply(f"❌ Не удалось получить статус: {e}")
 
 
+async def cmd_webhook(text):
+    """/webhook — состояние вебхука ukrainealarm.com.
+    /webhook log|on|off — log: пуши только в журнал; on: пуши идут в канал; off: игнорировать."""
+    global BOT_SETTINGS
+    val = text[8:].strip().lower()
+    if val == "":
+        hook = [e for e in list(HOOK_EVENTS) if e[0] >= time.time() - 3600]
+        await reply(
+            f"ℹ️ webhook: {setting('webhook')}, ключ подписи "
+            f"{'загружен' if WEBHOOK_KEY else 'НЕ загружен'}; за час пушей {len(hook)}, "
+            f"по нашим районам {sum(1 for e in hook if e[1] == 'ours')}"
+        )
+        return
+    if val not in ("log", "on", "off"):
+        await reply("❌ Используйте /webhook log, /webhook on или /webhook off")
+        return
+    if await asyncio.to_thread(db_set_setting, "webhook", val):
+        BOT_SETTINGS = {**BOT_SETTINGS, "webhook": val}
+        meaning = {"log": "пуши только пишутся в журнал", "on": "пуши идут в канал", "off": "пуши игнорируются"}
+        await reply(f"✅ webhook: {val} ({meaning[val]})")
+    else:
+        await reply("❌ Ошибка записи в БД")
+
+
 async def cmd_report():
     """/report — отчёт по запросам к alerts.in.ua за последний час."""
     ip = await asyncio.to_thread(get_outbound_ip)
@@ -2074,6 +2339,8 @@ async def handle_my_commands(event):
         await cmd_now()
     elif text == "/report":
         await cmd_report()
+    elif text == "/webhook" or text.startswith("/webhook "):
+        await cmd_webhook(text)
     elif text == "/help":
         await reply(HELP_TEXT)
     elif text == "/reload":
