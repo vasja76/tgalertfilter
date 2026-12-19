@@ -2,13 +2,10 @@
 ТРЕФИ — Telegram-бот: следит за каналами и воздушными тревогами.
 
 ======================================================================
-ВЕРСИЯ 6.0 (20261218)
+ВЕРСИЯ 6.03 (20261219)
 ======================================================================
-В этой версии: приём вебхука ukrainealarm.com (быстрые пуши о тревогах и отбоях по
-Киеву и Фастовскому району, цвет красный/жёлтый, подпись RSA SHA-256 проверяется);
-команда /webhook log|on|off (по умолчанию log: пуши только пишутся в журнал, в канал
-не идут); опрос alerts.in.ua остаётся страховкой; об одном и том же статусе района
-в канал сообщается один раз, неважно от какого источника.
+В этой версии: пинги крона (GET /) снова видны в журнале; отчёт больше не пишется в
+журнал каждый час, только по команде /report.
 
 ======================================================================
 ЧТО ДЕЛАЕТ БОТ
@@ -60,9 +57,9 @@
    (ошибка Telethon). Если перед новым запуском нет ни одной такой строки,
    процесс убили жёстко (например, из-за нехватки памяти).
 8. ОТЧЁТ И ЖУРНАЛ КОМАНД. Бот считает каждый запрос к alerts.in.ua (успех, 429,
-   таймаут, другая ошибка, время ответа). Раз в час (в начале часа) отчёт за
-   последние 60 минут пишется в журнал Render, то же по команде /report:
-   сколько запросов ушло (и сколько ожидалось при текущей паузе), сколько
+   таймаут, другая ошибка, время ответа). Отчёт за последние 60 минут
+   приходит по команде /report (данные хранятся в памяти и обнуляются при
+   перезапуске бота): сколько запросов ушло (и сколько ожидалось при текущей паузе), сколько
    ответов каждого вида, время ответа, самая долгая пауза без успешного ответа,
    время каждого 429 и исходящий IP. Каждая команда и первая строка ответа на
    неё тоже пишутся в журнал.
@@ -162,6 +159,7 @@ SQL для создания таблиц (выполняется один раз
 # ============================================================
 
 import asyncio                              # асинхронная работа: все циклы бота
+import logging                              # фильтр строк журнала Flask
 import base64                               # подпись вебхука приходит в Base64
 import json                                 # разбор тела вебхука
 import os                                   # чтение переменных окружения
@@ -200,6 +198,16 @@ except Exception:
 app = Flask(__name__)
 
 
+class _HideWebhookAccessLog(logging.Filter):
+    """Flask пишет в журнал каждый входящий запрос; пушей вебхука приходит много
+    (по всей стране), поэтому эти строки убираем. Остальные (пинг крона и т.д.) остаются."""
+    def filter(self, record):
+        return "/webhook/ukrainealarm" not in record.getMessage()
+
+
+logging.getLogger("werkzeug").addFilter(_HideWebhookAccessLog())
+
+
 @app.route('/')
 def home():
     """Ответ на проверку Render (и на пинг, если вы его настроили)."""
@@ -217,7 +225,7 @@ def run_flask():
 # 3. ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ И КОНСТАНТЫ
 # ============================================================
 # Версия бота (то же число в шапке файла, в строке «ВЕРСИЯ»).
-VERSION = "5.19 (20261218)"
+VERSION = "6.03 (20261219)"
 
 # Переменные окружения задаются на Render (Environment). В коде их менять
 # не нужно.
@@ -959,9 +967,9 @@ def build_report(window, ip):
     if ok_times:
         edges = [now - span] + ok_times + [now]
         max_gap = max(b - a for a, b in zip(edges, edges[1:]))
-        gap_text = f"{max_gap:.0f} с"
+        gap_text = f"дольше всего {max_gap:.0f} с"
     else:
-        gap_text = "успешных ответов нет"
+        gap_text = "успешных ответов не было"
 
     # Самая длинная серия неудач подряд.
     streak = best = 0
@@ -984,13 +992,13 @@ def build_report(window, ip):
     hook = [e for e in list(HOOK_EVENTS) if e[0] >= now - window]
     ours = [e for e in hook if e[1] == "ours"]
     delays = [e[2] for e in ours if e[2] is not None]
-    hook_delay = f"{sum(delays) / len(delays):.1f}/{max(delays):.1f}" if delays else "нет данных"
+    hook_delay = f"{sum(delays) / len(delays):.1f}/{max(delays):.1f} с" if delays else "нет данных"
     last_hook = clock(max(e[0] for e in hook)) if hook else "не было"
     hook_line = (
         f"Вебхук ({setting('webhook')}): пушей {len(hook)}, по нашим районам {len(ours)}, "
         f"подпись не прошла {sum(1 for e in hook if e[1] == 'badsig')}, "
         f"повторов {sum(1 for e in hook if e[1] == 'dup')}; "
-        f"задержка (ср/макс) {hook_delay} с; последний пуш {last_hook}"
+        f"задержка (ср/макс) {hook_delay}; последний пуш {last_hook}"
     )
 
     return (
@@ -999,7 +1007,7 @@ def build_report(window, ip):
         f"(опрос {len(polls)}, ожидалось ≈{expected:.0f}; /now {len(ev) - len(polls)})\n"
         f"Ответы: 200 — {len(ok)}, 429 — {len(n429)}, таймаут — {n_timeout}, другое — {n_err}\n"
         f"Время ответа: среднее {avg:.1f} с, максимум {mx:.1f} с\n"
-        f"Без успешного ответа: дольше всего {gap_text}, неудач подряд {best}\n"
+        f"Без успешного ответа: {gap_text}, неудач подряд {best}\n"
         f"429 в: {times429}\n"
         f"{hook_line}\n"
         f"Исходящий IP: {ip}"
@@ -1767,17 +1775,6 @@ async def heartbeat_loop():
         await asyncio.sleep(300)
 
 
-async def report_loop():
-    """Раз в час (в начале часа) пишет в журнал отчёт по запросам к alerts.in.ua
-    за последние 60 минут. Тот же отчёт по команде /report."""
-    while True:
-        await asyncio.sleep(3600 - time.time() % 3600 + 5)
-        if setting("alerts") == "off":
-            continue
-        ip = await asyncio.to_thread(get_outbound_ip)
-        print(build_report(3600, ip), flush=True)
-
-
 async def db_keepalive_loop():
     """Раз в сутки делает лёгкий запрос к Supabase, чтобы бесплатный проект
     не «заснул» из-за недели без активности."""
@@ -2436,7 +2433,6 @@ async def start_telethon():
         asyncio.create_task(heartbeat_loop())       # пульс и проверка здоровья
         asyncio.create_task(alerts_monitoring_loop())   # опрос тревог
         asyncio.create_task(db_keepalive_loop())    # суточный запрос к БД
-        asyncio.create_task(report_loop())          # часовой отчёт в журнал
 
         # Остаёмся подключёнными, пока клиент не отключится.
         await client.run_until_disconnected()
