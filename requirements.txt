@@ -4,3 +4,4 @@ Flask
 gunicorn
 alerts-in-ua
 supabase
+cryptography
