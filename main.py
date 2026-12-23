@@ -2,12 +2,10 @@
 ТРЕФИ — Telegram-бот: следит за каналами и воздушными тревогами.
 
 ======================================================================
-ВЕРСИЯ 6.05 (20261219)
+ВЕРСИЯ 6.06 (20261223)
 ======================================================================
-В этой версии: если сообщение о тревоге не ушло в Telegram, статус не считается
-сообщённым и отправка повторяется (опрос раз в N секунд, вебхук при повторе пуша);
-в журнал пишется «Отправлено (вебхук/опрос)» и когда второй источник подтвердил
-уже сообщённое: так видно, кто быстрее.
+В этой версии: команда /silent заменена на /sound (включаем звук, а не тишину);
+/sound показывает состояние списком и короткую подсказку по командам.
 
 ======================================================================
 ЧТО ДЕЛАЕТ БОТ
@@ -46,11 +44,11 @@
    показывается «429×число», например «🟢 🟢 14:03 429×3».
 4. КОМАНДЫ. Вы пишете боту в ЛИЧНОМ чате с ним, бот отвечает туда же.
    Команды принимаются только с вашего аккаунта.
-5. ТИХИЕ СООБЩЕНИЯ ПРОЧИТАННЫМИ. С /silent read бот через ваш аккаунт отмечает
+5. ТИХИЕ СООБЩЕНИЯ ПРОЧИТАННЫМИ. С /sound read бот через ваш аккаунт отмечает
    прочитанными сообщения, отправленные без звука (кроме случая, когда в чате
-   есть непрочитанное важное). /silent noread выключает.
-6. РЕЖИМЫ ПО ВРЕМЕНИ. Тихий режим по расписанию (/silent 23-6, /silent weekend
-   on) и второй район по выходным (/2 weekend) включаются и выключаются сами,
+   есть непрочитанное важное). /sound noread выключает.
+6. РЕЖИМЫ ПО ВРЕМЕНИ. Режим «без звука» по расписанию (/sound off 23-6,
+   /sound weekend off) и второй район по выходным (/2 weekend) включаются и выключаются сами,
    без сообщений в чат.
 7. ЖУРНАЛ ОСТАНОВКИ. При остановке бота в журнал Render пишется причина:
    «Получен сигнал остановки (SIGTERM)…» (остановку или перезапуск сделал
@@ -103,7 +101,8 @@ SQL для создания таблиц (выполняется один раз
 
 Строки в bot_settings:
     alerts = on | off                    — мониторинг тревог
-    silent = on | off                    — ручной тихий режим (когда нет расписания)
+    silent = on | off                    — ручной режим «без звука» (когда нет расписания);
+                                           настройки в базе называются silent*, команда — /sound
     silent_window = off | 23:00-06:00    — расписание тихого режима (киевское время)
     silent_weekend = on | off            — в выходные тихо круглосуточно
     silent_read = on | off               — тихие сообщения сразу помечать прочитанными
@@ -127,11 +126,12 @@ SQL для создания таблиц (выполняется один раз
     /report             отчёт по запросам к alerts.in.ua за последний час
     /webhook            состояние вебхука ukrainealarm.com
     /webhook log|on|off log — пуши только в журнал, on — пуши идут в канал, off — игнорировать
-    /silent on|off      тихий режим (при расписании: до ближайшей границы расписания)
-    /silent 23-6        тихий режим только в эти часы (расписание)
-    /silent weekend on|off   в выходные тихо круглосуточно (как в /2 weekend)
-    /silent read|noread      тихие сообщения сразу помечать прочитанными (или нет)
-    /silent 0           отключить расписание тихого режима (окно и выходные)
+    /sound              состояние звука и подсказка по командам
+    /sound on|off       со звуком | без звука (при расписании: до ближайшей границы расписания)
+    /sound off 23-6     расписание: без звука в эти часы
+    /sound weekend on|off    в выходные без звука круглосуточно (off) | как обычно (on)
+    /sound read|noread       тихие сообщения сразу помечать прочитанными (или нет)
+    /sound 0            отключить расписание (окно и выходные)
     /2 on|off|weekend   второй район (из REGIONS): всегда / выключен / выключен
                         на выходных (пт 18:00 - пн 07:00, киевское время)
     /now                статус тревог прямо сейчас (внеочередной запрос)
@@ -165,7 +165,7 @@ import logging                              # фильтр строк журна
 import base64                               # подпись вебхука приходит в Base64
 import json                                 # разбор тела вебхука
 import os                                   # чтение переменных окружения
-import re                                   # разбор времени в /silent 23-6
+import re                                   # разбор времени в /sound off 23-6
 import signal                                # сигнал остановки от Render (SIGTERM)
 import time                                 # time.time() — секунды для таймеров
 import threading                            # поток для Flask и блокировка пульса
@@ -231,7 +231,7 @@ def run_flask():
 # 3. ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ И КОНСТАНТЫ
 # ============================================================
 # Версия бота (то же число в шапке файла, в строке «ВЕРСИЯ»).
-VERSION = "6.05 (20261219)"
+VERSION = "6.06 (20261223)"
 
 # Переменные окружения задаются на Render (Environment). В коде их менять
 # не нужно.
@@ -347,17 +347,17 @@ WATCHED_DISTRICTS = _build_districts(REGIONS)
 #           В тихом режиме без звука приходят «Отбой», жёлтые тревоги и слова
 #           с пометкой 🔕. Красные тревоги всегда со звуком.
 #   silent_window: off | «23:00-06:00» — расписание тихого режима
-#           (/silent 23-6; /silent 0 отключает расписание).
-#   silent_weekend: on | off — в выходные тихо круглосуточно (/silent weekend
-#           on|off). Границы выходных: WEEKEND_START и WEEKEND_END. Работает
+#           (/sound off 23-6; /sound 0 отключает расписание).
+#   silent_weekend: on | off — в выходные тихо круглосуточно (/sound weekend
+#           off = on в базе). Границы выходных: WEEKEND_START и WEEKEND_END. Работает
 #           вместе с расписанием: тихо, если сейчас окно ИЛИ выходные.
 #   alerts_interval: число секунд — пауза между запросами к alerts.in.ua
 #           (/alerts 15; от 10 до 120). Лимит сайта: 12 запросов в минуту с IP.
 #   silent_read: on | off — тихие сообщения (без звука) сразу помечаются
-#           прочитанными (/silent read|noread), чтобы непрочитанное значило
+#           прочитанными (/sound read|noread), чтобы непрочитанное значило
 #           «важное». Если важное ещё не прочитано, тихие не помечаются.
 #   silent_override: none | «on|2026-11-18T06:00» — ручное включение или
-#           выключение (/silent on|off) при заданном расписании: действует
+#           выключение (/sound off|on) при заданном расписании: действует
 #           до ближайшей границы расписания (указана киевским временем),
 #           потом снова управляет расписание.
 #   webhook: log | on | off — вебхук ukrainealarm.com: log — пуши только пишутся в
@@ -718,8 +718,8 @@ def active_silent_override(now=None):
 def scheduled_silent(now):
     """Тихо ли сейчас ПО РАСПИСАНИЮ (без учёта ручного переключения).
 
-    Возвращает None, если расписания нет (ни окна /silent 23-6, ни выходных).
-    Иначе True, если сейчас окно ИЛИ выходные (/silent weekend on)."""
+    Возвращает None, если расписания нет (ни окна /sound off 23-6, ни выходных).
+    Иначе True, если сейчас окно ИЛИ выходные (/sound weekend off)."""
     window = parse_silent_window(silent_window_value())
     weekend = setting("silent_weekend") == "on"
     if window is None and not weekend:
@@ -739,7 +739,7 @@ def next_silent_boundary(now=None):
     """Ближайший момент, когда расписание ПЕРЕКЛЮЧИТ тихий режим (начало или
     конец окна, начало или конец выходных, но только если состояние при этом
     правда меняется). Возвращает datetime без часового пояса (киевское время).
-    До этого момента действует ручное /silent on|off."""
+    До этого момента действует ручное /sound off|on."""
     now = (now or kyiv_now()).replace(tzinfo=None)
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
 
@@ -768,9 +768,9 @@ def silent_mode(now=None):
     """True, если СЕЙЧАС сообщения должны приходить без звука.
 
     Порядок: 1) расписания нет: ручная настройка silent (on / off);
-    2) расписание есть и действует ручное переключение (/silent on|off):
+    2) расписание есть и действует ручное переключение (/sound off|on):
     оно, до ближайшей границы расписания; 3) иначе: по расписанию
-    (окно /silent 23-6 или выходные /silent weekend on).
+    (окно /sound off 23-6 или выходные /sound weekend off).
     Параметр now нужен только для тестов (по умолчанию берётся текущее время)."""
     now = now or kyiv_now()
     scheduled = scheduled_silent(now)
@@ -785,15 +785,15 @@ def silent_mode(now=None):
     return scheduled
 
 
-def silent_description():
-    """Текст о тихом режиме для /list и /silent, например:
-    'off', 'on' или '17:00-08:00 + выходные (пт 18:00 - пн 07:00) (сейчас тихо, вручную до 08:00)'."""
+def sound_description():
+    """Строка о звуке для /list, например: 'со звуком (постоянно)' или
+    'без звука 17:20-08:10 + выходные (пт 18:00 - пн 07:00) (сейчас со звуком, вручную до 08:10)'."""
     raw_window = silent_window_value()
     window = parse_silent_window(raw_window)
     weekend = setting("silent_weekend") == "on"
     if window is None and not weekend:
         manual = setting("silent")
-        text = manual if manual in ("on", "off") else f"{manual} (непонятное значение, считается off)"
+        text = "без звука (постоянно)" if manual == "on" else "со звуком (постоянно)"
         if raw_window not in ("off", manual):
             text += f"; расписание непонятно: {raw_window}"
         return text
@@ -804,8 +804,8 @@ def silent_description():
         parts.append(format_window(window))
     if weekend:
         parts.append(f"выходные ({weekend_text()})")
-    state = "тихо" if silent_mode(now) else "со звуком"
-    text = f"{' + '.join(parts)} (сейчас {state}"
+    state = "без звука" if silent_mode(now) else "со звуком"
+    text = f"без звука {' + '.join(parts)} (сейчас {state}"
     override = active_silent_override(now)
     if override:
         until = override[1]
@@ -1096,7 +1096,7 @@ async def notify(text, silent=False, chat_id=None):
     ожидание до 10 секунд не замораживает остальной бот. Возвращает True,
     если сообщение ушло (для тревог: иначе статус не запоминается и отправка повторится).
     В общем чате запоминаем номер последнего сообщения со звуком, а тихие при
-    /silent read сразу помечаем прочитанными (см. mark_read_if_safe)."""
+    /sound read сразу помечаем прочитанными (см. mark_read_if_safe)."""
     global LAST_LOUD_ID
     message_id = await asyncio.to_thread(send_telegram_alert, text, silent, chat_id)
     if message_id and chat_id is None:
@@ -1894,12 +1894,13 @@ HELP_TEXT = (
     "/restart — деплой с очисткой кэша сборки (бот перезапустится сам)\n"
     "/report — отчёт по запросам к alerts.in.ua за последний час\n"
     "/webhook — состояние вебхука ukrainealarm.com; /webhook log | on | off\n\n"
-    "/silent on | off — тихий режим: отбои, жёлтые тревоги и слова с пометкой 🔕 приходят без звука\n"
+    "/sound — состояние звука и подсказка по командам\n"
+    "/sound on | off — со звуком | без звука: отбои, жёлтые тревоги и слова с пометкой 🔕 приходят без звука\n"
     "(при заданном расписании действует до ближайшей границы расписания)\n"
-    "/silent 23-6 — тихий режим только в эти часы (киевское время)\n"
-    "/silent weekend on | off — в выходные тихо круглосуточно (границы как у /2 weekend)\n"
-    "/silent read | noread — тихие сообщения сразу помечать прочитанными (или нет)\n"
-    "/silent 0 — отключить расписание (окно и выходные)\n\n"
+    "/sound off 23-6 — расписание: без звука в эти часы (киевское время)\n"
+    "/sound weekend off — в выходные без звука круглосуточно (границы как у /2 weekend); /sound weekend on — как обычно\n"
+    "/sound read | noread — тихие сообщения сразу помечать прочитанными (или нет)\n"
+    "/sound 0 — отключить расписание (окно и выходные)\n\n"
     f"/2 on | off | weekend — второй район ({second_name()}): всегда / выключен / выключен на выходных ({weekend_text()})\n\n"
     "/now — статус тревог прямо сейчас (внеочередной запрос)\n\n"
     "/reload — перечитать данные из Supabase (после ручной правки таблиц)\n\n"
@@ -1985,7 +1986,7 @@ async def cmd_list():
     """/list — настройки и список слов (длинный список режется на части)."""
     header = (
         f"⚙️ Настройки:\nalerts = {setting('alerts')} (опрос раз в {poll_interval()} с)\n"
-        f"silent = {silent_description()}\n"
+        f"звук = {sound_description()}\n"
         f"тихие прочитанными = {'да' if setting('silent_read') == 'on' else 'нет'}\n"
         f"2 ({second_name()}) = {second_description()}\n\n"
         f"🔑 Ключевые слова ({len(KEYWORDS)}):\n"
@@ -2102,44 +2103,83 @@ async def cmd_restart(text):
         await reply(f"❌ Не удалось связаться с Render: {safe_error(e)}")
 
 
-async def cmd_silent(text):
-    """/silent on | off | 23-6 | weekend on | weekend off | 0 — тихий режим.
+# Подсказка в ответе на /sound (подробности в /help).
+SOUND_COMMANDS = (
+    "/sound on | off | 0\n"
+    "/sound off 23-6\n"
+    "/sound weekend on|off\n"
+    "/sound read | noread"
+)
 
-    on / off без расписания: постоянно.
-    on / off при заданном расписании: до ближайшей границы расписания, потом
-    снова расписание.
-    23-6: задать расписание (окно).
-    weekend on|off: в выходные тихо круглосуточно (работает вместе с окном).
-    0: отключить расписание целиком (окно и выходные), режим остаётся как сейчас."""
+
+def sound_status_text():
+    """Состояние звука списком для /sound, например:
+    Сейчас со звуком.
+    Без звука:
+    17:20-08:10
+    пт 18:00 - пн 07:00"""
+    now = kyiv_now()
+    lines = [f"Сейчас {'без звука' if silent_mode(now) else 'со звуком'}."]
+    window = parse_silent_window(silent_window_value())
+    weekend = setting("silent_weekend") == "on"
+    override = active_silent_override(now) if (window or weekend) else None
+    if override:
+        until = override[1]
+        until_text = until.strftime("%H:%M") if until.date() == now.date() else until.strftime("%d.%m %H:%M")
+        lines.append(f"Вручную до {until_text}, дальше по расписанию.")
+    if window is None and not weekend:
+        lines.append("Расписания нет.")
+    else:
+        lines.append("Без звука:")
+        if window:
+            lines.append(format_window(window))
+        if weekend:
+            lines.append(weekend_text())
+    return "\n".join(lines)
+
+
+async def cmd_sound(text):
+    """/sound — звук сообщений. В базе настройки называются silent* (silent = on
+    значит «без звука»), поэтому /sound on пишет silent = off и наоборот.
+
+    /sound                состояние и подсказка
+    /sound on | off       со звуком | без звука; при расписании — до ближайшей
+                          границы расписания, потом снова расписание
+    /sound off 23-6       расписание: без звука в эти часы
+    /sound weekend off    в выходные без звука круглосуточно (работает вместе с окном)
+    /sound weekend on     снять правило выходных
+    /sound 0              отключить расписание целиком (окно и выходные),
+                          режим остаётся как сейчас
+    /sound read | noread  тихие сообщения сразу помечать прочитанными (или нет)"""
     global BOT_SETTINGS
-    val = text[7:].strip().lower()
-    weekend_cmd = val.startswith("weekend")
-    weekend_arg = val[7:].strip() if weekend_cmd else ""
-    window = None if weekend_cmd or val in ("on", "off", "0", "read", "noread", "") else parse_silent_window(val)
+    words = text[6:].strip().lower().split()
+    kind = arg = window = None
+    if words in (["on"], ["off"]):
+        kind, arg = "manual", ("off" if words[0] == "on" else "on")        # arg: значение silent
+    elif words == ["0"]:
+        kind = "zero"
+    elif words in (["read"], ["noread"]):
+        kind = words[0]
+    elif len(words) == 2 and words[0] == "weekend" and words[1] in ("on", "off"):
+        kind, arg = "weekend", ("off" if words[1] == "on" else "on")       # arg: значение silent_weekend
+    elif len(words) == 2 and words[0] == "off" and parse_silent_window(words[1]) is not None:
+        kind, window = "window", parse_silent_window(words[1])
 
-    # Непонятный ввод (или команда без аргумента): показываем состояние и подсказку.
-    understood = (
-        (weekend_cmd and weekend_arg in ("on", "off"))
-        or val in ("on", "off", "0", "read", "noread")
-        or window is not None
-    )
-    if not understood:
-        await reply(
-            f"Тихий режим: {silent_description()}\n"
-            "Используйте /silent on, /silent off, /silent 23-6 (по расписанию), "
-            "/silent weekend on|off (выходные), /silent read|noread (тихие сразу прочитанными) "
-            "или /silent 0 (отключить расписание)"
-        )
+    # Без аргументов или непонятный ввод: состояние и подсказка.
+    if kind is None:
+        head = f"❌ Не понял: {' '.join(words)}\n\n" if words else ""
+        await reply(f"{head}{sound_status_text()}\n\n{SOUND_COMMANDS}")
         return
 
     current_window = parse_silent_window(silent_window_value())
     has_schedule = current_window is not None or setting("silent_weekend") == "on"
+    until = next_silent_boundary() if (kind == "manual" and has_schedule) else None
 
     # Что записать в БД (порядок важен: пишется сверху вниз).
-    if val in ("read", "noread"):
-        updates = {"silent_read": "on" if val == "read" else "off"}
-    elif weekend_cmd:
-        if weekend_arg == "on":
+    if kind in ("read", "noread"):
+        updates = {"silent_read": "on" if kind == "read" else "off"}
+    elif kind == "weekend":
+        if arg == "on":
             # Изменение расписания сбрасывает ручное переключение.
             updates = {"silent_override": "none", "silent_weekend": "on"}
         elif current_window is None:
@@ -2147,22 +2187,22 @@ async def cmd_silent(text):
             updates = {"silent": "off", "silent_weekend": "off"}
         else:
             updates = {"silent_override": "none", "silent_weekend": "off"}
-    elif val == "0":
+    elif kind == "zero":
         if not has_schedule:
-            await reply(f"Расписание тихого режима не задано.\nТихий режим: {silent_description()}")
+            await reply(f"Расписание не задано.\n{sound_status_text()}")
             return
         # Расписание снимаем, текущий режим остаётся постоянным.
         updates = {
             "silent": "on" if silent_mode() else "off",
             "silent_window": "off",
             "silent_weekend": "off",
+            "silent_override": "none",
         }
-    elif val in ("on", "off"):
+    elif kind == "manual":
         if not has_schedule:
-            updates = {"silent": val}
+            updates = {"silent": arg}
         else:
-            until = next_silent_boundary()
-            updates = {"silent_override": f"{val}|{until.strftime('%Y-%m-%dT%H:%M')}"}
+            updates = {"silent_override": f"{arg}|{until.strftime('%Y-%m-%dT%H:%M')}"}
     else:
         # Новое окно сбрасывает ручное переключение.
         updates = {"silent_override": "none", "silent_window": format_window(window)}
@@ -2174,45 +2214,45 @@ async def cmd_silent(text):
         BOT_SETTINGS = {**BOT_SETTINGS, key: value}
 
     state = "без звука" if silent_mode() else "со звуком"
-    if val == "read":
+    if kind == "read":
         await reply(
             "👁 Тихие сообщения будут сразу помечаться прочитанными.\n"
             "Непрочитанное в чате значит «важное» (со звуком)."
         )
-    elif val == "noread":
+    elif kind == "noread":
         await reply("👁 Тихие сообщения остаются непрочитанными, как обычные.")
-    elif weekend_cmd:
-        if weekend_arg == "on":
+    elif kind == "weekend":
+        if arg == "on":
             await reply(
-                f"📅 Выходные: тихо круглосуточно ({weekend_text()}, киевское время).\n"
+                f"📅 Выходные: без звука круглосуточно ({weekend_text()}, киевское время).\n"
                 f"Сейчас приходит {state}."
             )
         else:
-            await reply(f"📅 Тихий режим в выходные выключен.\nСейчас приходит {state}.")
-    elif val == "0":
+            await reply(f"📅 В выходные звук как обычно.\nСейчас приходит {state}.")
+    elif kind == "zero":
         await reply(
-            "⏹ Расписание тихого режима отключено (окно и выходные).\n"
-            f"Сейчас приходит {state} и остаётся так до /silent on|off."
+            "⏹ Расписание отключено (окно и выходные).\n"
+            f"Сейчас приходит {state} и остаётся так до /sound on|off."
         )
-    elif val in ("on", "off"):
+    elif kind == "manual":
+        quiet = arg == "on"
         if not has_schedule:
-            if val == "on":
+            if quiet:
                 await reply(
-                    "🔕 Тихий режим включён.\n"
+                    "🔕 Звук выключен.\n"
                     "Без звука: отбои, жёлтые тревоги и слова с пометкой 🔕."
                 )
             else:
-                await reply("🔔 Тихий режим выключен. Всё приходит со звуком.")
+                await reply("🔔 Звук включён. Всё приходит со звуком.")
         else:
-            what = "включён" if val == "on" else "выключен"
             until_text = until.strftime("%H:%M") if until.date() == kyiv_now().date() else until.strftime("%d.%m %H:%M")
             await reply(
-                f"{'🔕' if val == 'on' else '🔔'} Тихий режим {what} вручную "
+                f"{'🔕' if quiet else '🔔'} Звук {'выключен' if quiet else 'включён'} вручную "
                 f"до {until_text}, дальше снова по расписанию."
             )
     else:
         await reply(
-            f"🕐 Тихий режим по расписанию: {format_window(window)} (киевское время).\n"
+            f"🕐 Без звука по расписанию: {format_window(window)} (киевское время).\n"
             f"Сейчас приходит {state}."
         )
 
@@ -2366,8 +2406,8 @@ async def handle_my_commands(event):
         await cmd_alerts(text)
     elif text == "/restart" or text.startswith("/restart "):
         await cmd_restart(text)
-    elif text == "/silent" or text.startswith("/silent "):
-        await cmd_silent(text)
+    elif text == "/sound" or text.startswith("/sound "):
+        await cmd_sound(text)
     elif text == "/2" or text.startswith("/2 "):
         await cmd_second(text)
     elif text == "/now":
