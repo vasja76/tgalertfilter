@@ -2,10 +2,11 @@
 ТРЕФИ — Telegram-бот: следит за каналами и воздушными тревогами.
 
 ======================================================================
-ВЕРСИЯ 6.06 (20261223)
+ВЕРСИЯ 6.07 (20261223)
 ======================================================================
-В этой версии: команда /silent заменена на /sound (включаем звук, а не тишину);
-/sound показывает состояние списком и короткую подсказку по командам.
+В этой версии: /now всегда показывает состояние обоих районов (Киев и Фастовский
+р-н), независимо от /2 on|off|weekend.
+Код: 2546 строк, 1475 без комментариев.
 
 ======================================================================
 ЧТО ДЕЛАЕТ БОТ
@@ -231,7 +232,7 @@ def run_flask():
 # 3. ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ И КОНСТАНТЫ
 # ============================================================
 # Версия бота (то же число в шапке файла, в строке «ВЕРСИЯ»).
-VERSION = "6.06 (20261223)"
+VERSION = "6.07 (20261223)"
 
 # Переменные окружения задаются на Render (Environment). В коде их менять
 # не нужно.
@@ -1156,13 +1157,14 @@ THREAT_NAMES = {
 }
 
 
-def match_alerts(active_alerts):
+def match_alerts(active_alerts, districts=None):
     """Находит тревогу каждого нашего района в списке тревог из API.
 
     Возвращает {ключ района: тревога} только для районов, которые отслеживаются
-    сейчас (active_districts) и есть в списке. Района нет в словаре: у него отбой.
-    Если у района несколько записей, берётся последняя."""
-    districts = active_districts()
+    сейчас (active_districts; для /now передаются оба района) и есть в списке.
+    Района нет в словаре: у него отбой. Если у района несколько записей,
+    берётся последняя."""
+    districts = districts or active_districts()
     found = {}
     for alert in active_alerts:
         uid = int(alert.location_uid) if alert.location_uid else 0
@@ -1184,15 +1186,15 @@ def alert_level_of(alert):
     return level if level in ("red", "yellow") else "unknown"
 
 
-def compute_current_status(found):
+def compute_current_status(found, districts=None):
     """Статус наших районов по результату match_alerts.
 
     Возвращает словарь {ключ района: None | "yellow" | "red" | "unknown"} только
-    для районов, которые отслеживаются сейчас (active_districts).
-    Если района нет в found, значит у него отбой (None)."""
+    для районов, которые отслеживаются сейчас (active_districts; для /now
+    передаются оба района). Если района нет в found, значит у него отбой (None)."""
     return {
         d["key"]: (alert_level_of(found[d["key"]]) if d["key"] in found else None)
-        for d in active_districts()
+        for d in (districts or active_districts())
     }
 
 
@@ -1278,10 +1280,10 @@ STATUS_TEXT = {
 }
 
 
-def format_status(current):
+def format_status(current, districts=None):
     """Текст ответа на /now: статус каждого района по строке."""
     lines = ["📡 Статус тревог сейчас:"]
-    for d in active_districts():
+    for d in (districts or active_districts()):
         level = current[d["key"]]
         lines.append(f'{d["name"]}: {STATUS_TEXT.get(level, "❓ " + str(level))}')
     if setting("alerts") == "off":
@@ -2294,9 +2296,10 @@ async def cmd_second(text):
 async def cmd_now():
     """/now — внеочередной запрос статуса тревог.
 
-    Работает независимо от цикла опроса (ждать 12 секунд не нужно) и только
-    показывает статус: цикл опроса продолжает работать по обычным правилам
-    и сам отправит сообщение в группу, если статус изменился."""
+    Работает независимо от цикла опроса (ждать следующего опроса не нужно) и только
+    показывает статус обоих районов, даже если второй сейчас не отслеживается (/2):
+    цикл опроса продолжает работать по обычным правилам и сам отправит сообщение
+    в группу, если статус изменился."""
     global ALERTS_LAST_OK
     if ALERTS_CLIENT is None:
         await reply("❌ ALERTS_API_TOKEN не задан, запрос невозможен")
@@ -2313,7 +2316,8 @@ async def cmd_now():
         note_request("ok", started, "now")
         started = None
         ALERTS_LAST_OK = time.time()
-        await reply(format_status(compute_current_status(match_alerts(active))))
+        both = WATCHED_DISTRICTS        # /now показывает оба района независимо от /2
+        await reply(format_status(compute_current_status(match_alerts(active, both), both), both))
     except Exception as e:
         print(f"/now err: {type(e).__name__}: {e}", flush=True)
         if started is not None:
